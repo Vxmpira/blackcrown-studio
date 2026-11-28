@@ -151,6 +151,18 @@ const NAMES = [
   [/\bCorvus\b|\bKorvous\b|\bKorvis\b/g, "Korvus"],
 ];
 
+// THE ONE INVITE. Owner's ruling, 2026-11-28: everything that goes out under
+// the brand and points at Eclipse-X carries the server's custom link. The
+// desks picked up older invite codes from pages and from each other's notes,
+// and a rule in a prompt does not stop a copied link, so this is done in code:
+// any Discord invite in outbound copy is swapped for the house link. Brand
+// posts never point at anyone else's server, so there is nothing to spare.
+export const ECLIPSE_INVITE = (process.env.ECLIPSE_INVITE_URL || "https://discord.gg/eclipse-x").trim();
+const DISCORD_INVITE = /(?:https?:\/\/)?(?:www\.)?(?:discord\.gg|discord(?:app)?\.com\/invite)\/[A-Za-z0-9-]+/gi;
+export function houseInvite(text) {
+  return text == null ? text : String(text).replace(DISCORD_INVITE, ECLIPSE_INVITE);
+}
+
 export function ownerOnly(repo, file) {
   const f = String(file || "");
   const lists = [...(OWNER_FILES[repo] || []), ...OWNER_FILES.any];

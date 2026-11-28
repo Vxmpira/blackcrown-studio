@@ -8,7 +8,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
-import { BRAND_LAW_TEXT, ENGINE_LAW_TEXT } from "./brandlaw.mjs";
+import { BRAND_LAW_TEXT, ENGINE_LAW_TEXT, houseInvite } from "./brandlaw.mjs";
 import { MODELS, callLLM, callJSON, setInstitution, canSpend, thrift, recordSpend, getSpend, spendSummary } from "./llm.mjs";
 import { tune, tuningFlat } from "./tuning.mjs";
 import { BENCH_RULES, serveLooks } from "./bench.mjs";
@@ -1941,9 +1941,11 @@ export function fileProposals(list, author = "staff") {
       page: String(p.page || "site").slice(0, 60),
       kind: normKind(p.kind),
       summary: String(p.summary || "").slice(0, 120),
-      detail: String(p.detail || "").slice(0, 2400),
+      // an outbound post carries the house Eclipse-X invite and no other. A site
+      // edit is left alone: its CURRENT has to match the page as it stands.
+      detail: (normKind(p.kind) === "post" || /PLATFORM:\s*\S/i.test(String(p.detail || "")) ? houseInvite(String(p.detail || "")) : String(p.detail || "")).slice(0, 2400),
       slides: Array.isArray(p.slides) ? p.slides.slice(0, 6).map((s) => String(s).slice(0, 480)) : undefined,
-      caption: p.caption ? String(p.caption).slice(0, 900) : undefined,
+      caption: p.caption ? houseInvite(String(p.caption)).slice(0, 900) : undefined,
         overlay: Array.isArray(p.overlay) ? p.overlay.slice(0, 14).map((o) => ({ text: String(o.text || "").slice(0, 48), t: Number(o.t) || 0, d: Number(o.d) || 2.5, style: o.style === "word" ? "word" : undefined, color: o.color === "accent" ? "accent" : undefined })) : undefined,
       brand: p.brand === "korvus" ? "korvus" : p.brand ? "default" : undefined,
       target: ["brand", "korvus", "crown", "eclipse", "lodestone"].includes(p.target) ? p.target : undefined,
