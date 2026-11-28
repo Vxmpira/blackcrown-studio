@@ -11,6 +11,12 @@ const NAMES: Record<string, string> = {
 };
 const k = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1000 ? Math.round(n / 1000) + "k" : String(n));
 const short = (m: string) => m.replace(/^claude-/, "");
+// "2026-12-28" reads as "Dec 28th"
+const dayName = (iso: string) => {
+  const [, m, d] = iso.split("-").map(Number);
+  const suf = d % 100 >= 11 && d % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][d % 10] || "th";
+  return `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1]} ${d}${suf}`;
+};
 
 export const Wallet: React.FC = () => {
   const [u, setU] = useState<UsageData | null>(null);
@@ -26,8 +32,10 @@ export const Wallet: React.FC = () => {
   const week = u.days.slice(-7);
   const peak = Math.max(0.01, ...week.map((d) => d.usd), u.budget.cap || 0);
   const pct = u.budget.cap ? Math.min(100, (u.budget.spent / u.budget.cap) * 100) : 0;
+  const al = u.budget.allowance;
   const state =
-    u.budget.level === "out" ? "Budget reached. Background work is paused until midnight ET; your messages and approvals still run."
+    al && al.left <= 0 ? `The monthly allowance is used up. Background work is paused until it renews on ${dayName(al.renews)}; your messages and approvals still run.`
+    : u.budget.level === "out" ? "Budget reached. Background work is paused until midnight ET; your messages and approvals still run."
     : u.budget.level === "tight" ? "Past 70 percent. Task steps are running at half pace."
     : u.budget.level === "off" ? "No daily budget set."
     : "Inside budget.";
@@ -55,6 +63,11 @@ export const Wallet: React.FC = () => {
         </div>
       ) : null}
       <div className="wallet-state">{state}</div>
+      {al && al.left > 0 ? (
+        <div className="wallet-state">
+          Monthly allowance: ${al.left.toFixed(2)} of ${al.monthly.toFixed(0)} left, renews {dayName(al.renews)}. Today's budget is paced from it.
+        </div>
+      ) : null}
       {agents.length ? (
         <div className="wallet-rows">
           <div className="wallet-row wallet-head">

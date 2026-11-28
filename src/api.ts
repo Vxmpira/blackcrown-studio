@@ -848,7 +848,11 @@ export async function getIntelLive(): Promise<IntelLive | null> {
 // ----- model spend ------------------------------------------------------------
 export type UsageAgent = { who: string; model: string; calls: number; input: number; cached: number; written: number; output: number; usd: number; cacheHitPct: number };
 export type UsageData = {
-  budget: { cap: number; spent: number; left: number | null; level: "off" | "ok" | "tight" | "out" };
+  budget: {
+    cap: number; spent: number; left: number | null; level: "off" | "ok" | "tight" | "out";
+    // set when a monthly allowance paces the daily budget
+    allowance?: { monthly: number; spent: number; left: number; start: string; renews: string; daysLeft: number; paced: number } | null;
+  };
   models: { head: string; hands: string; minion: string };
   days: { day: string; usd: number; agents: UsageAgent[] }[];
 };
