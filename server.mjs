@@ -2129,11 +2129,14 @@ app.get("/api/intel", (_req, res) => {
 });
 
 
-// ----- TRADE RECAPS: every closed company-stock paper trade becomes a post in
-// the Eclipse-X #trade-recaps forum, in the forum's own format. The company
-// stock book never trades real money; this is its public record, so members
-// can check how the crawler's reads held up against price.
+// ----- TRADE RECAPS: every closed MNQ and MES trade from the futures lab
+// becomes a post in the Eclipse-X #trade-recaps forum, in the forum's own
+// format. Owner's ruling, 2026-11-28: the public record is the two index
+// futures markets only. The company stock book is NOT posted anywhere; it
+// stays behind the admin panel (Paper Bot tab). Members read these posts to
+// check the accuracy of the reads and to learn from the lesson on each trade.
 const RECAPS_PATH = path.join(__dirname, "studio-recaps.json");
+const RECAP_MARKETS = ["MNQ", "MES"];
 const recapState = () => {
   try {
     return JSON.parse(fs.readFileSync(RECAPS_PATH, "utf8"));
@@ -2142,7 +2145,9 @@ const recapState = () => {
   }
 };
 const money = (n) => `${n < 0 ? "-" : "+"}$${Math.abs(Number(n) || 0).toFixed(2)}`;
-const px = (n) => (n == null ? "n/a" : `$${Number(n).toFixed(Number(n) < 5 ? 3 : 2)}`);
+// an index futures price: points with two decimals, no dollar sign
+const px = (n) => (n == null || !Number.isFinite(Number(n)) ? "n/a" : Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+const pt = (n) => `${Math.abs(Number(n)).toFixed(2)} points`;
 const etClock = (iso) => {
   try {
     return new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
@@ -2150,50 +2155,55 @@ const etClock = (iso) => {
     return "";
   }
 };
-// what the numbers of one trade teach, in a sentence; no model call, no guessing
+// what the numbers of one trade teach, in a sentence; no model call, no guessing.
+// mfe and mae are the furthest the trade ran for and against the entry, in points.
 function recapLesson(t) {
   const win = (Number(t.pnl) || 0) > 0;
-  const why = String(t.exit_reason || "").toLowerCase();
-  const mfe = Number(t.mfe_pct), mae = Number(t.mae_pct);
-  const ran = Number.isFinite(mfe) && Math.abs(mfe) >= 0.05 ? `${Math.abs(mfe).toFixed(2)}%` : null;
-  const against = Number.isFinite(mae) ? `${Math.abs(mae).toFixed(2)}%` : null;
-  if (why.includes("target")) return `The read held: price went the filing's way and reached the target${against ? `, after going ${against} against the entry first` : ""}.`;
-  if (why.includes("stop") && !win) return ran && Math.abs(mfe) >= 0.5 ? `It ran ${ran} in favor, then turned and hit the stop. The read was right at first; the exit gave it back.` : `Price never followed the filing${ran ? ` (best it showed was ${ran})` : ""} and the stop took it out. On this one the market did not agree with the read.`;
-  if (why.includes("stop") && win) return `The stop had been moved up behind the trade, so the turn still closed it for a gain.`;
-  if (why.includes("time") || why.includes("close") || why.includes("flat") || why.includes("max")) return win ? `Neither the target nor the stop was reached: time ran out with a small gain${ran ? `, best was ${ran}` : ""}. The move was real but slow.` : `Neither the target nor the stop was reached: time ran out under water${ran ? `, best was ${ran} in favor` : ", and it never went in favor"}. The filing did not move price enough to matter.`;
+  const why = String(t.reason || "").toLowerCase();
+  const mfe = Math.abs(Number(t.mfe) || 0), mae = Math.abs(Number(t.mae) || 0);
+  const stop0 = t.init_stop_px ?? t.stop_px;
+  const stopDist = stop0 != null ? Math.abs(Number(t.entry_px) - Number(stop0)) : 0;
+  const ran = mfe >= 0.25 ? pt(mfe) : null;
+  const against = mae >= 0.25 ? pt(mae) : null;
+  if (why === "target") return `The read held: price reached the target${against ? `, after going ${against} against the entry first. Holding through the pullback is what paid` : " without going against the entry"}.`;
+  if (why === "stop at entry") return `It ran ${ran || "one stop distance"} in favor, so the stop was moved up to the entry, and the turn closed it there. The idea was right at first; protecting the trade meant giving back only the cost.`;
+  if (why === "stop") return ran && stopDist && mfe >= stopDist * 0.5
+    ? `It ran ${ran} in favor, then turned and hit the stop. The read was right at first; the trade gave it all back before the target.`
+    : `Price never followed the setup${ran ? ` (the best it showed was ${ran})` : ""} and the stop took it out. On this one the market did not agree with the read, and the stop kept the loss to plan.`;
+  if (why === "gap closed") return win
+    ? `The gap to the sister index closed, which was the whole trade, so it was closed for a gain without waiting for the target.`
+    : `The gap to the sister index closed without this market moving our way, so the reason for the trade was gone and it was closed at a loss.`;
+  if (why.includes("time") || why.includes("flat")) return win
+    ? `Neither the target nor the stop was reached: ${why.includes("flat") ? "the session ended" : "time ran out"} with a gain${ran ? `, the best it showed was ${ran}` : ""}. The move was real but slow.`
+    : `Neither the target nor the stop was reached: ${why.includes("flat") ? "the session ended" : "time ran out"} under water${ran ? `, the best it showed was ${ran} in favor` : ", and it never went in favor"}. The setup did not move price enough to matter.`;
   return win ? "Closed for a gain." : "Closed for a loss.";
 }
 function recapPost(t) {
-  const f = t.filing || {};
   const long = (t.side || "long") === "long";
   const stop0 = t.init_stop_px ?? t.stop_px;
   const planned = t.target_px != null && stop0 != null && Math.abs(t.entry_px - stop0) > 0 ? Math.abs(t.target_px - t.entry_px) / Math.abs(t.entry_px - stop0) : null;
   const ratio = (x) => (Math.abs(x - Math.round(x)) < 0.05 ? String(Math.round(x)) : x.toFixed(1));
   const rr = planned != null ? `1:${ratio(planned)}` : "n/a";
-  const why = [
-    f.headline ? `${f.form ? `${f.form}: ` : ""}${String(f.headline).slice(0, 160)}` : "a filing the crawler scored",
-    f.impact ? `scored ${f.impact} impact, ${/^bear/i.test(f.direction || "") ? "bearish" : /^bull/i.test(f.direction || "") ? "bullish" : f.direction || (long ? "bullish" : "bearish")}${f.confidence != null ? `, ${Math.round(Number(f.confidence) <= 1 ? Number(f.confidence) * 100 : Number(f.confidence))}% confidence` : ""}` : "",
-    `price then moved the same way, which is the bot's entry rule${t.playbook ? ` (${t.playbook})` : ""}`,
-  ].filter(Boolean).join("; ");
+  const qty = Number(t.qty) || 1;
+  const note = String(t.note || "").trim().replace(/\.+$/, "");
+  const why = [t.family ? `${t.family} setup` : "", note].filter(Boolean).join(": ") || "the strategy's entry rule fired";
   // the forum's own template: plain labels, one per line
-  const cmp = t.cmp != null ? px(t.cmp) : "n/a";
   const lines = [
-    `> Ticker: **${t.symbol}**`,
+    `> Ticker: **${t.sym}**`,
     `> Direction: ${long ? "Long" : "Short"}`,
     `> Entry: ${px(t.entry_px)}, ${etClock(t.entry_utc)}`,
-    `> Exit: ${px(t.exit_px)}, ${etClock(t.exit_utc)}${t.exit_reason ? ` (${String(t.exit_reason).replace(/_/g, " ")})` : ""}`,
+    `> Exit: ${px(t.exit_px)}, ${etClock(t.exit_utc)}${t.reason ? ` (${String(t.reason).replace(/_/g, " ")})` : ""}`,
     `> RR: ${rr}`,
     `> TP: ${px(t.target_px)}`,
     `> SL: ${px(stop0)}`,
-    `> CMP: ${cmp}`,
-    `> Net PnL: ${money(t.pnl)}${t.pnl_pct != null ? ` (${Number(t.pnl_pct) >= 0 ? "+" : ""}${Number(t.pnl_pct).toFixed(2)}%)` : ""}${t.qty ? `, ${t.qty} shares` : ""}`,
+    `> CMP: ${px(t.cmp)}`,
+    `> Net PnL: ${money(t.pnl)}${t.r != null ? ` (${Number(t.r) >= 0 ? "+" : ""}${Number(t.r).toFixed(2)}R)` : ""}, ${qty} contract${qty === 1 ? "" : "s"}`,
     `> Why did you enter: ${why}.`,
     `> Lesson's learned: ${recapLesson(t)}`,
-    f.url ? `Filing: <${f.url}>` : "",
-    t.simTag ? "" : `-# Korvus catalyst bot · simulated`,
+    t.simTag ? "" : `-# Korvus futures lab · simulated`,
   ].filter(Boolean);
   return {
-    title: `${t.symbol} ${long ? "Long" : "Short"} · ${money(t.pnl)}${t.playbook ? ` · ${t.playbook}` : ""}`.slice(0, 96),
+    title: `${t.sym} ${long ? "Long" : "Short"} · ${money(t.pnl)}${t.family ? ` · ${t.family}` : ""}`.slice(0, 96),
     content: lines.join("\n").slice(0, 1990),
     win: (Number(t.pnl) || 0) > 0,
   };
@@ -2219,11 +2229,24 @@ async function findRecapForum() {
     return (recapForum = { at: 0, id: "", tags: [], err: String(e?.message || e).slice(0, 120) });
   }
 }
-function closedStockTrades() {
-  const dataDir = path.join(INTEL_DIR, "data");
-  const trades = readJsonl(path.join(dataDir, "trades.jsonl")).filter((t) => t.status === "closed" && t.exit_utc && t.id != null);
-  const byAcc = new Map(readJsonl(path.join(dataDir, "filings.jsonl"), 600).map((f) => [f.accession, f]));
-  return trades.map((t) => ({ ...t, filing: byAcc.get(t.accession) || null })).sort((a, b) => String(a.exit_utc).localeCompare(String(b.exit_utc)));
+// The closed MNQ and MES trades on the futures lab's book (the Korvus box),
+// oldest first, each carrying its market's current price for the CMP line.
+// Returns null when the lab cannot be reached, so a bad minute posts nothing.
+async function closedFuturesTrades() {
+  if (!INTEL_KEY) return null;
+  try {
+    const r = await fetch(INTEL_STATUS_URL.replace(/intel-status\/?$/, "lab"), { headers: { "X-Intel-Key": INTEL_KEY }, signal: AbortSignal.timeout(12000) });
+    if (!r.ok) return null;
+    const b = await r.json();
+    if (!b || !Array.isArray(b.trades)) return null;
+    const cmp = new Map((b.markets || []).map((m) => [m.sym, m.price]));
+    return b.trades
+      .filter((t) => t.status === "closed" && t.exit_utc && t.id != null && RECAP_MARKETS.includes(t.sym))
+      .map((t) => ({ ...t, cmp: cmp.get(t.sym) ?? null }))
+      .sort((a, b2) => String(a.exit_utc).localeCompare(String(b2.exit_utc)));
+  } catch {
+    return null;
+  }
 }
 let recapBusy = false;
 async function tradeRecapsTick() {
@@ -2233,16 +2256,19 @@ async function tradeRecapsTick() {
   recapBusy = true;
   try {
     const st = recapState();
-    const closed = closedStockTrades();
-    // first run: everything already on the book counts as posted, so the forum
-    // is not flooded with history; only trades closed from here on are posted
-    if (!st.primed) {
-      st.posted = closed.map((t) => t.id);
-      st.primed = true;
+    const closed = await closedFuturesTrades();
+    if (!closed) return;
+    st.futPosted = st.futPosted || [];
+    // first run on the futures book: everything already closed counts as
+    // posted, so the forum is not flooded with history; only trades closed
+    // from here on are posted. (posted / primed are the retired stock record.)
+    if (!st.futPrimed) {
+      st.futPosted = closed.map((t) => t.id);
+      st.futPrimed = true;
       fs.writeFileSync(RECAPS_PATH, JSON.stringify(st, null, 2));
       return;
     }
-    const fresh = closed.filter((t) => !st.posted.includes(t.id)).slice(0, 3);
+    const fresh = closed.filter((t) => !st.futPosted.includes(t.id)).slice(0, 3);
     if (!fresh.length) return;
     const forum = await findRecapForum();
     if (!forum.id) {
@@ -2250,26 +2276,23 @@ async function tradeRecapsTick() {
       fs.writeFileSync(RECAPS_PATH, JSON.stringify(st, null, 2));
       return;
     }
-    // a forum tag named Simulated (or Sim) carries the label instead of a line of text
+    // a forum tag named Simulated (or Sim) carries the label instead of a line of text;
+    // a tag named after the market (MNQ, MES) is applied when the forum has one
     const simTag = forum.tags.find((g) => /^sim/i.test(g.name));
     for (const t of fresh) {
       t.simTag = Boolean(simTag);
-      // CMP: the stock's price right now, asked of the Korvus server
-      try {
-        const q = await (await fetch(`${INTEL_STATUS_URL.replace(/intel-status\/?$/, "quote")}?symbol=${encodeURIComponent(t.symbol)}`, { headers: { "X-Intel-Key": INTEL_KEY }, signal: AbortSignal.timeout(12000) })).json();
-        if (q && Number(q.price) > 0) t.cmp = Number(q.price);
-      } catch {}
       const p = recapPost(t);
       const tag = forum.tags.find((g) => (p.win ? /profit|win/i : /loss|losing|stopped/i).test(g.name));
+      const symTag = forum.tags.find((g) => g.name.trim().toUpperCase() === t.sym);
       const r = await fetch(`https://discord.com/api/v10/channels/${forum.id}/threads`, {
         method: "POST",
         headers: { authorization: `Bot ${tok}`, "content-type": "application/json" },
-        body: JSON.stringify({ name: p.title, auto_archive_duration: 10080, applied_tags: [tag, simTag].filter(Boolean).map((g) => g.id), message: { content: p.content, allowed_mentions: { parse: [] } } }),
+        body: JSON.stringify({ name: p.title, auto_archive_duration: 10080, applied_tags: [tag, symTag, simTag].filter(Boolean).map((g) => g.id), message: { content: p.content, allowed_mentions: { parse: [] } } }),
       });
       const j = await r.json().catch(() => ({}));
-      st.log = [{ at: Date.now(), ok: r.ok, what: r.ok ? `${p.title}` : `${t.symbol}: Discord refused the post (${r.status} ${String(j?.message || "").slice(0, 80)})` }, ...(st.log || [])].slice(0, 20);
+      st.log = [{ at: Date.now(), ok: r.ok, what: r.ok ? `${p.title}` : `${t.sym}: Discord refused the post (${r.status} ${String(j?.message || "").slice(0, 80)})` }, ...(st.log || [])].slice(0, 20);
       // a refused post is retried on the next tick, except a shape Discord will never take
-      if (r.ok || r.status === 400) st.posted = [...st.posted, t.id].slice(-2000);
+      if (r.ok || r.status === 400) st.futPosted = [...st.futPosted, t.id].slice(-2000);
       fs.writeFileSync(RECAPS_PATH, JSON.stringify(st, null, 2));
       if (!r.ok) break;
     }
@@ -2284,15 +2307,18 @@ setTimeout(tradeRecapsTick, 45 * 1000);
 // what the next posts would look like, and what has gone out; posts nothing
 app.get("/api/recaps", async (_req, res) => {
   const st = recapState();
-  const closed = closedStockTrades();
+  const closed = await closedFuturesTrades();
   const forum = await findRecapForum();
+  const posted = st.futPosted || [];
   res.json({
     on: (process.env.TRADE_RECAPS || "1").trim() !== "0",
+    markets: RECAP_MARKETS,
+    lab: closed ? "reachable" : "the futures lab on Korvus could not be reached",
     forum: forum.id ? { id: forum.id, tags: forum.tags.map((t) => t.name) } : { error: forum.err },
-    primed: st.primed, posted: (st.posted || []).length, closedOnBook: closed.length,
-    waiting: closed.filter((t) => st.primed && !st.posted.includes(t.id)).length,
+    primed: Boolean(st.futPrimed), posted: posted.length, closedOnBook: closed ? closed.length : null,
+    waiting: closed ? closed.filter((t) => st.futPrimed && !posted.includes(t.id)).length : null,
     log: st.log || [],
-    sample: closed.length ? recapPost(closed[closed.length - 1]) : null,
+    sample: closed && closed.length ? recapPost(closed[closed.length - 1]) : null,
   });
 });
 
