@@ -18,6 +18,8 @@ const envStr = (k) => String(process.env[k] || "").trim();
 // The schema the admin renders: one entry per dial, with its range.
 export const TUNING_SCHEMA = {
   "budget.dailyUsd": { label: "Daily model budget", unit: "USD", min: 0, max: 200, step: 0.5, def: env("AGENT_DAILY_BUDGET_USD", 5) },
+  "budget.monthlyUsd": { label: "Monthly model allowance. Each day's budget is held to what is left divided by the days left, so it lasts the cycle (0 turns this off)", unit: "USD", min: 0, max: 5000, step: 5, def: env("AGENT_MONTHLY_ALLOWANCE_USD", 100) },
+  "budget.cycleDay": { label: "Day of the month the allowance renews (0 uses the day pacing was switched on)", unit: "day", min: 0, max: 31, step: 1, def: env("AGENT_ALLOWANCE_CYCLE_DAY", 0) },
   "budget.nightThrottle": { label: "Night throttle, 1 to 7 AM ET runs at half pace", type: "bool", def: true },
   "budget.cacheKeeper": { label: "Keep prompts warm in the model cache (a tiny ping before each one expires)", type: "bool", def: true },
   "shares.corvid": { label: "Corvid share of the budget", unit: "%", min: 5, max: 100, step: 5, def: env("AGENT_SHARE_CORVID", 0.4) * 100 },
@@ -132,6 +134,8 @@ export function setTuning(patch) {
 // Convenience readers the desks call on every tick.
 export const tune = {
   budgetUsd: () => Number(tv("budget.dailyUsd")),
+  monthlyUsd: () => Number(tv("budget.monthlyUsd")) || 0,
+  cycleDay: () => Math.round(Number(tv("budget.cycleDay")) || 0),
   nightThrottle: () => tv("budget.nightThrottle") !== false,
   cacheKeeper: () => tv("budget.cacheKeeper") !== false,
   share: (who) => {

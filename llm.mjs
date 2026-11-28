@@ -117,6 +117,7 @@ export function recordSpend(who, model, usage) {
     e.model = model;
     for (const k of Object.keys(all).sort().slice(0, -14)) delete all[k];
     fs.writeFileSync(SPEND_PATH, JSON.stringify(all));
+    tally(costOf(model, usage));
   } catch {
     // the meter never takes an agent down
   }
@@ -127,6 +128,98 @@ export function getSpend() {
 export function spentToday() {
   const d = loadSpend()[dayKey()] || {};
   return Object.values(d).reduce((a, e) => a + (e.usd || 0), 0);
+}
+
+// ---------------------------------------------------------------------------
+// monthly allowance: the model credit that comes with the owner's Claude plan
+// arrives once a billing cycle and does not roll over. Left alone, a daily
+// budget set by hand either drains it in the first week or leaves most of it
+// unused. So when an allowance is set, each day's budget is paced from it:
+// what is left in the cycle divided by the days left. A quiet day leaves more
+// for the days after it; a heavy day (the owner's own messages always run)
+// leaves less. The tally is this server's own meter, an estimate from the
+// price table above. The real balance is in the Claude Console.
+// ---------------------------------------------------------------------------
+const ALLOW_PATH = process.env.ALLOWANCE_PATH || path.join(__dirname, "studio-allowance.json");
+let allow = null;
+function loadAllow() {
+  if (allow) return allow;
+  try {
+    allow = JSON.parse(fs.readFileSync(ALLOW_PATH, "utf8")) || {};
+  } catch {
+    allow = {};
+  }
+  return allow;
+}
+function saveAllow() {
+  try {
+    fs.writeFileSync(ALLOW_PATH, JSON.stringify(allow));
+  } catch {
+    // the pacing falls back to the tally in memory; nothing breaks
+  }
+}
+const ymd = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+const daysIn = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate(); // m is 1 to 12
+// The cycle that holds `today` (YYYY-MM-DD) for a renewal day of the month. A
+// renewal day past the end of a short month falls on that month's last day.
+export function cycleFor(today, day) {
+  const [y, m, d] = today.split("-").map(Number);
+  const at = (yy, mm) => Math.min(day, daysIn(yy, mm));
+  let sy = y, sm = m;
+  if (d < at(y, m)) {
+    sm = m - 1;
+    if (sm < 1) { sm = 12; sy = y - 1; }
+  }
+  let ny = sy, nm = sm + 1;
+  if (nm > 12) { nm = 1; ny = sy + 1; }
+  const start = ymd(sy, sm, at(sy, sm)), next = ymd(ny, nm, at(ny, nm));
+  return { start, next, daysLeft: Math.max(1, Math.round((Date.parse(next) - Date.parse(today)) / 864e5)) };
+}
+// Brings the tally onto the current cycle. Returns the cycle, and whether the
+// tally was just started (seeded from the daily meter, which already holds
+// every call recorded so far today).
+function ensureCycle(today) {
+  const a = loadAllow();
+  let day = tune.cycleDay();
+  if (!(day >= 1)) {
+    if (!a.anchorDay) a.anchorDay = Number(today.slice(8)); // no day set: the cycle starts the day pacing was first on
+    day = a.anchorDay;
+  }
+  const c = cycleFor(today, Math.min(31, day));
+  let seeded = false;
+  if (a.start !== c.start) {
+    const all = loadSpend();
+    a.start = c.start;
+    a.usd = Object.entries(all)
+      .filter(([d]) => d >= c.start && d <= today)
+      .reduce((sum, [, desks]) => sum + Object.values(desks).reduce((x, e) => x + (e.usd || 0), 0), 0);
+    seeded = true;
+    saveAllow();
+  }
+  return { ...c, seeded };
+}
+function tally(cost) {
+  try {
+    if (!(tune.monthlyUsd() > 0) || !(cost > 0)) return;
+    const c = ensureCycle(dayKey());
+    if (c.seeded) return; // the seed read the daily meter, and this call is already in it
+    allow.usd = Math.round(((allow.usd || 0) + cost) * 1e5) / 1e5;
+    saveAllow();
+  } catch {
+    // the meter never takes an agent down
+  }
+}
+// Where the allowance stands, or null when none is set.
+export function allowance(today = dayKey()) {
+  const monthly = tune.monthlyUsd();
+  if (!(monthly > 0)) return null;
+  const c = ensureCycle(today);
+  const spent = loadAllow().usd || 0;
+  const left = Math.max(0, monthly - spent);
+  // today's share is fixed at the day's start: what was left then, over the days left counting today
+  const paced = Math.min(monthly, left + spentToday()) / c.daysLeft;
+  const r2 = (n) => Math.round(n * 100) / 100;
+  return { monthly, spent: r2(spent), left: r2(left), start: c.start, renews: c.next, daysLeft: c.daysLeft, paced: r2(paced) };
 }
 
 // ---------------------------------------------------------------------------
@@ -141,9 +234,18 @@ export const DAILY_BUDGET = Number.isFinite(rawBudget) && rawBudget >= 0 ? rawBu
 export function budget() {
   const spent = spentToday();
   const tuned = tune.budgetUsd();
-  const cap = Number.isFinite(tuned) && tuned >= 0 ? tuned : DAILY_BUDGET;
-  const level = !cap ? "off" : spent >= cap ? "out" : spent >= cap * 0.7 ? "tight" : "ok";
-  return { cap, spent: Math.round(spent * 100) / 100, left: cap ? Math.max(0, Math.round((cap - spent) * 100) / 100) : null, level };
+  let cap = Number.isFinite(tuned) && tuned >= 0 ? tuned : DAILY_BUDGET;
+  // with a monthly allowance, the day's cap is the smaller of the owner's daily dial and the paced share
+  let al = null;
+  try {
+    al = allowance();
+  } catch {
+    al = null;
+  }
+  if (al) cap = cap ? Math.min(cap, al.paced) : al.paced;
+  const dry = Boolean(al) && al.left <= 0; // the cycle's allowance is used up: paused until it renews
+  const level = dry ? "out" : !cap ? "off" : spent >= cap ? "out" : spent >= cap * 0.7 ? "tight" : "ok";
+  return { cap, spent: Math.round(spent * 100) / 100, left: cap ? Math.max(0, Math.round((cap - spent) * 100) / 100) : null, level, allowance: al };
 }
 // No one desk may eat the whole day. Background work for a desk pauses once
 // that desk alone has spent its share of the daily budget (owner calls still
@@ -179,7 +281,12 @@ export function spendSummary() {
       return `${w} $${(e.usd || 0).toFixed(2)} (${k(total)} in, ${hit}% from cache, ${k(e.out)} out, ${e.calls} calls)`;
     });
     const b = budget();
-    const head = b.cap ? `TOKEN SPEND today: $${b.spent.toFixed(2)} of $${b.cap.toFixed(2)} budget` : `TOKEN SPEND today: $${b.spent.toFixed(2)}`;
+    const pace = b.allowance
+      ? b.allowance.left <= 0
+        ? ` (the monthly allowance of $${b.allowance.monthly} is used up; background work is paused until it renews on ${b.allowance.renews})`
+        : ` (paced from the monthly allowance: $${b.allowance.left.toFixed(2)} of $${b.allowance.monthly} left, ${b.allowance.daysLeft} day${b.allowance.daysLeft === 1 ? "" : "s"} to go)`
+      : "";
+    const head = (b.cap ? `TOKEN SPEND today: $${b.spent.toFixed(2)} of $${b.cap.toFixed(2)} budget` : `TOKEN SPEND today: $${b.spent.toFixed(2)}`) + pace;
     return parts.length ? `${head}. ${parts.join("; ")}` : `${head}, nothing yet`;
   } catch {
     return "TOKEN SPEND: unavailable";
