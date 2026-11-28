@@ -2135,8 +2135,14 @@ app.get("/api/intel", (_req, res) => {
 // futures markets only. The company stock book is NOT posted anywhere; it
 // stays behind the admin panel (Paper Bot tab). Members read these posts to
 // check the accuracy of the reads and to learn from the lesson on each trade.
+// Owner's ruling, same day: CHAMPION TRADES ONLY. The lab runs a bench of
+// strategies per market and two of them can be long and short at once, so the
+// public record follows one strategy per market: the one holding the crown,
+// from the moment it was crowned. A market with no champion posts nothing.
+// TRADE_RECAPS_SCOPE=all in .env posts every strategy's trades instead.
 const RECAPS_PATH = path.join(__dirname, "studio-recaps.json");
 const RECAP_MARKETS = ["MNQ", "MES"];
+const recapScope = () => ((process.env.TRADE_RECAPS_SCOPE || "champion").trim().toLowerCase() === "all" ? "all" : "champion");
 const recapState = () => {
   try {
     return JSON.parse(fs.readFileSync(RECAPS_PATH, "utf8"));
@@ -2231,22 +2237,45 @@ async function findRecapForum() {
 }
 // The closed MNQ and MES trades on the futures lab's book (the Korvus box),
 // oldest first, each carrying its market's current price for the CMP line.
-// Returns null when the lab cannot be reached, so a bad minute posts nothing.
-async function closedFuturesTrades() {
+// Under the champion scope only the crowned strategy's trades count, and only
+// those it entered after the crown. `crowns` remembers the last champion seen
+// per market ({ id, since, seen }), so a trade that closed while the strategy
+// still held the crown is not lost if the daily review moves the crown before
+// the next tick reads the book. Returns null when the lab cannot be reached,
+// so a bad minute posts nothing.
+async function closedFuturesTrades(crowns = {}) {
   if (!INTEL_KEY) return null;
   try {
     const r = await fetch(INTEL_STATUS_URL.replace(/intel-status\/?$/, "lab"), { headers: { "X-Intel-Key": INTEL_KEY }, signal: AbortSignal.timeout(12000) });
     if (!r.ok) return null;
     const b = await r.json();
     if (!b || !Array.isArray(b.trades)) return null;
-    const cmp = new Map((b.markets || []).map((m) => [m.sym, m.price]));
-    return b.trades
-      .filter((t) => t.status === "closed" && t.exit_utc && t.id != null && RECAP_MARKETS.includes(t.sym))
-      .map((t) => ({ ...t, cmp: cmp.get(t.sym) ?? null }))
-      .sort((a, b2) => String(a.exit_utc).localeCompare(String(b2.exit_utc)));
+    return pickRecapTrades(b, crowns, recapScope(), Date.now());
   } catch {
     return null;
   }
+}
+// pure: the lab's book in, the trades to post out (and `crowns` brought up to date)
+function pickRecapTrades(b, crowns, scope, nowMs) {
+  const ms = (iso) => (iso ? Date.parse(iso) : NaN);
+  const cmp = new Map((b.markets || []).map((m) => [m.sym, m.price]));
+  const reigning = {};
+  for (const m of b.markets || []) {
+    if (!RECAP_MARKETS.includes(m.sym)) continue;
+    const s = m.champion ? (m.strategies || []).find((x) => x.id === m.champion) : null;
+    reigning[m.sym] = s && s.promoted_utc ? s.id : null;
+    if (reigning[m.sym]) crowns[m.sym] = { id: s.id, since: s.promoted_utc, seen: new Date(nowMs).toISOString() };
+  }
+  const byChampion = (t) => {
+    const c = crowns[t.sym];
+    if (!c || t.strat !== c.id || !(ms(t.entry_utc) >= ms(c.since))) return false;
+    return reigning[t.sym] === c.id || ms(t.exit_utc) <= ms(c.seen);
+  };
+  return b.trades
+    .filter((t) => t.status === "closed" && t.exit_utc && t.id != null && RECAP_MARKETS.includes(t.sym))
+    .filter((t) => scope === "all" || byChampion(t))
+    .map((t) => ({ ...t, cmp: cmp.get(t.sym) ?? null }))
+    .sort((x, y) => ms(x.exit_utc) - ms(y.exit_utc));
 }
 let recapBusy = false;
 async function tradeRecapsTick() {
@@ -2256,20 +2285,27 @@ async function tradeRecapsTick() {
   recapBusy = true;
   try {
     const st = recapState();
-    const closed = await closedFuturesTrades();
+    st.crowns = st.crowns || {};
+    const closed = await closedFuturesTrades(st.crowns);
     if (!closed) return;
     st.futPosted = st.futPosted || [];
-    // first run on the futures book: everything already closed counts as
-    // posted, so the forum is not flooded with history; only trades closed
-    // from here on are posted. (posted / primed are the retired stock record.)
-    if (!st.futPrimed) {
-      st.futPosted = closed.map((t) => t.id);
+    const scope = recapScope();
+    // first run on the futures book, or the scope was just changed: everything
+    // already closed counts as posted, so the forum is not flooded with
+    // history; only trades closed from here on are posted. (posted / primed
+    // are the retired stock record.)
+    if (!st.futPrimed || st.futScope !== scope) {
+      st.futPosted = [...new Set([...st.futPosted, ...closed.map((t) => t.id)])].slice(-2000);
       st.futPrimed = true;
+      st.futScope = scope;
       fs.writeFileSync(RECAPS_PATH, JSON.stringify(st, null, 2));
       return;
     }
     const fresh = closed.filter((t) => !st.futPosted.includes(t.id)).slice(0, 3);
-    if (!fresh.length) return;
+    if (!fresh.length) {
+      fs.writeFileSync(RECAPS_PATH, JSON.stringify(st, null, 2)); // keeps the crowns current
+      return;
+    }
     const forum = await findRecapForum();
     if (!forum.id) {
       st.log = [{ at: Date.now(), ok: false, what: forum.err }, ...(st.log || [])].slice(0, 20);
@@ -2307,12 +2343,15 @@ setTimeout(tradeRecapsTick, 45 * 1000);
 // what the next posts would look like, and what has gone out; posts nothing
 app.get("/api/recaps", async (_req, res) => {
   const st = recapState();
-  const closed = await closedFuturesTrades();
+  const crowns = { ...(st.crowns || {}) }; // a look, not a write
+  const closed = await closedFuturesTrades(crowns);
   const forum = await findRecapForum();
   const posted = st.futPosted || [];
   res.json({
     on: (process.env.TRADE_RECAPS || "1").trim() !== "0",
     markets: RECAP_MARKETS,
+    scope: recapScope(),
+    champions: Object.fromEntries(RECAP_MARKETS.map((m) => [m, crowns[m] ? { strategy: crowns[m].id, crowned_utc: crowns[m].since, last_seen_utc: crowns[m].seen } : null])),
     lab: closed ? "reachable" : "the futures lab on Korvus could not be reached",
     forum: forum.id ? { id: forum.id, tags: forum.tags.map((t) => t.name) } : { error: forum.err },
     primed: Boolean(st.futPrimed), posted: posted.length, closedOnBook: closed ? closed.length : null,
