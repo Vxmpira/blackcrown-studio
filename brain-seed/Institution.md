@@ -8,7 +8,7 @@ One owner, Vxmpira.N, building a company that runs itself. The goal ladder: firs
 - **Korvus** (korvus.industries): 24/7 market intelligence terminal for index futures traders. Free Observer tier; Operator at 9.99 a month or 79.99 a year, annual listed first with the computed savings label. Operator includes the LodeStone TradingView indicator.
 - **LodeStone** standalone: 19.99 a month on TradingView, or included with Operator. That 19.99 is correct and is NOT the old Crown price; never "fix" it.
 - **Crown / BlackCrown Intelligence** (blackcrown-intelligence.com): private AI workspace. Usage is always presented as money, never raw token counts, the way Claude shows an allowance. Free tier: a free monthly allowance, no card. Crowned: 49.99 a month carrying $100 of room credit, metered live like a prepaid balance; Deep-Logic draws more credit per answer on purpose because real reasoning burns real compute. Top-ups from 4.99 never expire. Never claim unlimited, never quote token numbers in public copy.
-- **Eclipse-X**: the free Discord, top of the funnel, open invite.
+- **Eclipse-X**: the free Discord, top of the funnel, open invite. The invite link for every post, caption and description is https://discord.gg/eclipse-x and no other.
 - **blackcrownvxj.com**: the house brand site tying it together.
 
 ## Voice and standards

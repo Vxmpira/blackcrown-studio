@@ -1,7 +1,7 @@
 // Small render + generation service. The admin page calls this; this calls
 // your AWS for rendering and the Anthropic API for writing new ads.
 // All keys are read from .env and never leave your machine.
-import { engineDigest } from "./brandlaw.mjs";
+import { engineDigest, houseInvite } from "./brandlaw.mjs";
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
@@ -3309,6 +3309,9 @@ async function postToX({ content, media }) {
   return j.data?.id || "";
 }
 async function publishPost({ platform, content, media, number, summary, angle }) {
+  // the last gate before the outside world: an ask filed before the house
+  // invite rule (or approved from an old card) still goes out with the right link
+  content = houseInvite(content);
   if (!PUBLISH_PLATFORMS.includes(platform)) {
     return {
       ok: false,
