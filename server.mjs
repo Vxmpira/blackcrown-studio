@@ -3759,8 +3759,8 @@ app.post("/api/render-note", (req, res) => {
   const { job, note } = req.body || {};
   const j = awsJobs.get(String(job || ""));
   if (j && note) {
-    j.notes.push(String(note).slice(0, 200));
-    if (/^FAILED/i.test(String(note))) { j.status = "failed"; j.error = String(note).slice(0, 200); }
+    j.notes.push(String(note).slice(0, 240));
+    if (/^FAILED/i.test(String(note))) { j.status = "failed"; j.error = String(note).slice(0, 240); }
     agentLog("render", `furnace ${job}: ${String(note).slice(0, 160)}`);
   }
   res.json({ ok: true });
@@ -3859,7 +3859,7 @@ JOB="${job}"; ADMIN="${ADMIN_PUBLIC_URL}"; SEC="${PUBLISH_SECRET}"
 export HOME=/root
 note(){ m=$(printf '%s' "$1" | tr -d '"\\\\' | tr '\\n\\r\\t' '   ' | cut -c1-300); curl -s -m 10 -X POST -H "content-type: application/json" -H "x-render-secret: $SEC" -d "{\\"job\\":\\"$JOB\\",\\"note\\":\\"$m\\"}" "$ADMIN/api/render-note" >/dev/null 2>&1 || true; }
 fail(){ note "FAILED: $1"; sleep 2; shutdown -h now; exit 1; }
-why(){ tail -c 220 "$1" 2>/dev/null; }
+why(){ grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -n 1 | cut -c1-200; }
 echo "${Buffer.from(String(prompt)).toString("base64")}" | base64 -d > /tmp/prompt.txt || fail "prompt decode"
 note "worker booted, installing stack"
 export DEBIAN_FRONTEND=noninteractive
@@ -3905,8 +3905,24 @@ mkenv(){
 mkenv || fail "python env: $(why /tmp/env.log)"
 note "python ready, installing libraries"
 "$V/bin/python" -m pip -q install --upgrade pip >/dev/null 2>&1
-"$V/bin/python" -m pip -q install torch --index-url https://download.pytorch.org/whl/cu121 >/tmp/pip.log 2>&1 || fail "torch install: $(why /tmp/pip.log)"
+# torch comes from the main package index, current for this Python. It used to
+# be pinned to an index that stops at torch 2.5, while the model libraries
+# need 2.6 or newer, and the render died on the mismatch.
+"$V/bin/python" -m pip -q install torch >/tmp/pip.log 2>&1 || fail "torch install: $(why /tmp/pip.log)"
+# the GPU has to answer before anything heavy is fetched; if this build of
+# torch is too new for the box's driver, try the builds for older drivers
+gpuok(){ "$V/bin/python" -c "import torch,sys; sys.exit(0 if torch.cuda.is_available() else 1)" >/tmp/gpu.log 2>&1; }
+if ! gpuok; then
+  for idx in cu128 cu126; do
+    note "this torch cannot see the GPU, trying the $idx build"
+    "$V/bin/python" -m pip -q install --force-reinstall torch --index-url "https://download.pytorch.org/whl/$idx" >/tmp/pip.log 2>&1 && gpuok && break
+  done
+fi
+gpuok || fail "gpu: torch cannot see it. driver $(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>&1 | head -1 | cut -c1-70). $(why /tmp/gpu.log)"
 "$V/bin/python" -m pip -q install diffusers transformers accelerate sentencepiece protobuf imageio imageio-ffmpeg opencv-python-headless >/tmp/pip.log 2>&1 || fail "diffusers install: $(why /tmp/pip.log)"
+# prove the libraries load together before the model is downloaded
+"$V/bin/python" -c "import torch; from diffusers import LTXPipeline; from diffusers.utils import export_to_video; from transformers import T5EncoderModel; print(torch.__version__, torch.cuda.get_device_name(0))" >/tmp/imp.log 2>&1 || fail "libraries: $(why /tmp/imp.log)"
+note "libraries ok: torch $(why /tmp/imp.log)"
 # ffmpeg comes with the libraries, so no system package is needed for it
 FF=$(command -v ffmpeg || "$V/bin/python" -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())" 2>/tmp/ff.log) || fail "ffmpeg: $(why /tmp/ff.log)"
 [ -x "$FF" ] || fail "ffmpeg: no usable binary"
