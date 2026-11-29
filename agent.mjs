@@ -71,6 +71,8 @@ const BLOOM_VIDEO_SECONDS = Math.min(30, Math.max(4, Number(process.env.BLOOM_VI
 // keep this many credits in reserve; renders pause below it so the month
 // never ends at zero. Owner tunes with BLOOM_MIN_RESERVE in .env.
 const BLOOM_MIN_RESERVE = Math.max(0, Number(process.env.BLOOM_MIN_RESERVE || 10));
+// the carousel job (carousel.mjs) paints with the same key, brands and reserve
+export const bloomConfig = () => ({ key: BLOOM_KEY, brands: BLOOM_BRANDS, reserve: BLOOM_MIN_RESERVE });
 let creditsCache = { at: 0, data: null };
 export async function bloomCredits(fresh = false) {
   if (!BLOOM_KEY) return null;

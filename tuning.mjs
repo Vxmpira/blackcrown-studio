@@ -58,6 +58,8 @@ export const TUNING_SCHEMA = {
   "brief.fileX": { label: "File an X post ask with the video", type: "bool", def: true },
   "brief.fileYouTube": { label: "File a YouTube Short ask with the video", type: "bool", def: true },
   "brief.communityPost": { label: "Post the brief text in Eclipse-X", type: "bool", def: false },
+  "carousel.enabled": { label: "Six slide carousel drops every day (6 Bloom credits a run)", type: "bool", def: false },
+  "carousel.hourEt": { label: "Carousel start hour, ET", unit: "h", min: 0, max: 23, step: 1, def: 10 },
   "videos.tiktokDrop": { label: "Every finished video also lands in the TikTok channel", type: "bool", def: true },
 };
 
@@ -165,6 +167,10 @@ export const tune = {
     fileX: tv("brief.fileX") !== false,
     fileYouTube: tv("brief.fileYouTube") !== false,
     communityPost: tv("brief.communityPost") === true,
+  }),
+  carousel: () => ({
+    enabled: tv("carousel.enabled") === true,
+    hourEt: Number(tv("carousel.hourEt") ?? 10),
   }),
   videoDrop: () => tv("videos.tiktokDrop") !== false,
 };

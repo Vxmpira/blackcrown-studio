@@ -999,6 +999,19 @@ export async function removeBriefTrack(name: string): Promise<{ ok: boolean; tra
   const r = await fetch(`${BASE}/api/premarket/music?name=${encodeURIComponent(name)}`, { method: "DELETE" });
   return r.json().catch(() => ({ ok: false }));
 }
+export type CarouselRun = { at: number; day: string; reason: string; product: string; ok?: boolean; urls?: string[]; painted?: number; tags?: string[]; fromTrends?: number; hook?: string; credits?: number | null; balance?: number | null; dropped?: boolean; error?: string };
+export async function getCarousel(): Promise<{ lastDay: string; running: boolean; runs: CarouselRun[]; products: string[] } | null> {
+  try {
+    const r = await fetch(`${BASE}/api/carousel`);
+    return r.ok ? r.json() : null;
+  } catch {
+    return null;
+  }
+}
+export async function runCarouselNow(product = ""): Promise<{ ok: boolean; error?: string }> {
+  const r = await fetch(`${BASE}/api/carousel/run${product ? `?product=${encodeURIComponent(product)}` : ""}`, { method: "POST" });
+  return r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
+}
 export async function runPremarketNow(): Promise<{ ok: boolean; error?: string }> {
   const r = await fetch(`${BASE}/api/premarket/run`, { method: "POST" });
   return r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));

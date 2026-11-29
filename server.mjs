@@ -32,6 +32,7 @@ import {
   buildEmbeds,
   findProposal,
   bloomCredits,
+  bloomConfig,
   agentLog,
   getSpend,
   spendSummary,
@@ -48,6 +49,7 @@ import { xWeight, recordPost as xRecord, idsToRead as xIdsToRead, storeMetrics a
 import { runCoach, coachState, coachCard, COACHED, addOrder } from "./coach.mjs";
 import { wireCro, refresh as croRefresh, croBoard, croTools, croState } from "./cro.mjs";
 import { wireBench, benchCall, inbox as benchInbox, benchState, benchFlag } from "./bench.mjs";
+import { wireCarousel, runCarousel, carouselDue, carouselState, PRODUCTS as CAROUSEL_PRODUCTS } from "./carousel.mjs";
 import { wirePremarket, runPremarket, premarketDue, premarketState, musicTracks, saveTrack, removeTrack } from "./premarket.mjs";
 import {
   startCeo,
@@ -3631,6 +3633,70 @@ app.post("/api/premarket/run", (_req, res) => {
   const st = premarketState();
   if (st.running) return res.json({ ok: false, error: "a brief is already rendering" });
   runPremarket({ force: true, reason: "owner pressed run" }).catch(() => {});
+  res.json({ ok: true, started: true });
+});
+
+// ---------------------------------------------------------------------------
+// THE CAROUSEL: one six slide TikTok photo post a day. Bloom paints the
+// pictures with the company key, this server sets the words and cuts each
+// slide to 1080 x 1920, and the set lands in the TikTok channel with its
+// caption and five hashtags. carousel.mjs holds the whole pipeline. Off until
+// the owner turns it on in the tuner.
+// ---------------------------------------------------------------------------
+async function postImagesToChannel(channel, content, files) {
+  if (!(DROP_BOT && channel)) return { ok: false, status: "no bot token or channel" };
+  const fd = new FormData();
+  fd.append("payload_json", JSON.stringify({ content }));
+  files.forEach((f, i) => fd.append(`files[${i}]`, new Blob([fs.readFileSync(f)], { type: "image/jpeg" }), path.basename(f)));
+  const r = await fetch(`https://discord.com/api/v10/channels/${channel}/messages`, { method: "POST", headers: { authorization: `Bot ${DROP_BOT}` }, body: fd });
+  return { ok: r.ok, attached: r.ok, status: r.status };
+}
+async function carouselDrop({ files, urls, caption, title, note }) {
+  const head = [
+    `**${String(title || "Carousel").slice(0, 120)}** · ready for TikTok`,
+    note ? String(note).slice(0, 700) : "",
+    "Caption and hashtags, ready to paste:\n```\n" + String(caption || "").slice(0, 1000).replace(/```/g, "'''") + "\n```",
+  ].filter(Boolean).join("\n");
+  const links = `Slides: ${urls.join(" ")}`;
+  const send = async (ch, extra = "") => {
+    let r = await postImagesToChannel(ch, `${head}${extra}`.slice(0, 1990), files);
+    // the upload was refused: the same post goes out with links to the files
+    if (!r.ok) r = await postToChannel(ch, `${head}${extra}\n${links}`.slice(0, 1990));
+    return r;
+  };
+  let r = await send(TIKTOK_CHANNEL);
+  if (!r.ok && JOBS_CH.corvid) r = { ...(await send(JOBS_CH.corvid, "\n(TikTok channel unreachable for the bot, delivered here instead)")), fallback: true };
+  lastDrop = { at: Date.now(), title: String(title || "").slice(0, 120), ok: r.ok, attached: Boolean(r.attached), fallback: Boolean(r.fallback), status: r.status || null };
+  return r.ok;
+}
+{
+  const bloom = bloomConfig();
+  wireCarousel({
+    rendersDir: RENDERS_DIR,
+    publicUrl: ADMIN_PUBLIC_URL,
+    callJSON,
+    parseJson: parseModelJson,
+    model: MODELS.hands,
+    trends: () => readTrends(),
+    credits: () => bloomCredits(true),
+    bloomKey: bloom.key,
+    brands: bloom.brands,
+    reserve: bloom.reserve,
+    drop: (x) => carouselDrop(x),
+    settings: () => tune.carousel(),
+    log: (m) => console.log("[carousel]", m),
+  });
+}
+setInterval(() => {
+  try {
+    if (carouselDue()) runCarousel({ reason: "schedule" }).catch(() => {});
+  } catch {}
+}, 60 * 1000);
+app.get("/api/carousel", (_req, res) => res.json({ ...carouselState(), settings: tune.carousel(), products: Object.keys(CAROUSEL_PRODUCTS) }));
+// six pictures take a few minutes, so the button starts it and the page polls
+app.post("/api/carousel/run", (req, res) => {
+  if (carouselState().running) return res.json({ ok: false, error: "a carousel is already rendering" });
+  runCarousel({ force: true, reason: "owner pressed run", product: String(req.query.product || "") }).catch(() => {});
   res.json({ ok: true, started: true });
 });
 
