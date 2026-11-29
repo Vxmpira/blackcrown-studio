@@ -46,13 +46,42 @@ function save() {
 // Desks sometimes write a line break as the two characters backslash and n.
 // Posted as is, X shows them literally and stops seeing the link beside them
 // as a link, so the whole address counts against the 280. Make them real.
-export function xClean(text) {
-  return String(text || "")
-    .replace(/\\r?\\n|\\n/g, "\n")
-    .replace(/\\t/g, " ")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
+// A desk's working notes are not part of the post. A post went out with
+// the desk's own length check on the end ("Raw about 185 with the full link,
+// about 121 on X's count.") and a "Link:" label in front of the link. The
+// server does the counting, so any trailing note about length is dropped, and
+// so is the label. Only the tail is touched, and never the whole post.
+const LEN_NOTE = /x['\u2019]?s count|\b280\b|\bchar(?:acter)?s?\b|\braw (?:about|length|count|is|was)\b|\bweighs? (?:about |in at )?\d|\b(?:length|count|weight)\s*[:=]\s*\d/i;
+const X_URL = "(?:https?:\\/\\/)?(?:[a-z0-9-]+\\.)+[a-z]{2,}";
+export function xStripNotes(text) {
+  let t = String(text || "").trim();
+  for (let pass = 0; pass < 4; pass++) {
+    // where the last sentence, line or bracketed aside begins
+    let keep = -1, tail = -1;
+    for (const m of t.matchAll(/[.!?]["')\]]?\s+|\n+|\s+(?=[(\[])/g)) {
+      if (m.index + m[0].length >= t.length) continue;
+      keep = /^\s/.test(m[0]) ? m.index : m.index + m[0].trimEnd().length;
+      tail = m.index + m[0].length;
+    }
+    if (tail < 0) break;
+    const last = t.slice(tail);
+    if (!(LEN_NOTE.test(last) && /\d{2,3}/.test(last))) break;
+    t = t.slice(0, keep).trim();
+  }
+  return t
+    .replace(new RegExp(`\\b(?:link|url)s?:\\s*(?=${X_URL})`, "gi"), "")
+    .replace(new RegExp(`(${X_URL}\\S*)\\s+[.,;:]+(?=\\s|$)`, "gi"), "$1")
     .trim();
+}
+export function xClean(text) {
+  return xStripNotes(
+    String(text || "")
+      .replace(/\\r?\\n|\\n/g, "\n")
+      .replace(/\\t/g, " ")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+  );
 }
 export function xWeight(text) {
   let t = xClean(text).normalize("NFC");
@@ -146,4 +175,4 @@ export function xlabState() {
   return { ...scoreboard(), angles: ANGLES, lastRead: lastRead(), posts: (state.posts || []).slice(-40).reverse() };
 }
 
-export const X_RULES = `X IS THE COMPANY'S TRAFFIC ENGINE, the owner's standing order: its one job is to make a stranger curious enough to click through to us. Volume stays up; what changes is that every post is a test. EVERY X ask carries a line ANGLE: with exactly one of ${ANGLE_LIST.join(", ")} (${Object.entries(ANGLES).map(([k, v]) => `${k} = ${v}`).join("; ")}). Put the ANGLE line above NEW, never inside it. Read X LAB on the Board before you write: two of every three posts go to the angles winning on impressions and link clicks, the third to an angle with fewer than 5 posts, so every approach gets a fair test and the winners get more room. CRAFT: the first line is the hook and has to stand alone in a feed; one idea a post; talk to one trader, not to "traders"; never reuse a line that already ran; one or two tags a futures trader actually searches ($NQ $ES #futures #daytrading), never more; end on the link with utm_source=x&utm_medium=social&utm_content=<the angle> so clicks can be traced to the angle. LENGTH is weighed the way X weighs it: any link counts 23 whatever its length, emoji and arrows count 2 each, the cap is 280 and the server refuses anything over. Herald runs X as the company's social desk; any other desk with an idea for a post sends it to Herald with a memo instead of filing its own. THE ECLIPSE-X LINK: a post that sends people to Eclipse-X uses https://discord.gg/eclipse-x and no other Discord link; older invite codes in pages and notes are retired for posts, and the server swaps any it finds.`;
+export const X_RULES = `X IS THE COMPANY'S TRAFFIC ENGINE, the owner's standing order: its one job is to make a stranger curious enough to click through to us. Volume stays up; what changes is that every post is a test. EVERY X ask carries a line ANGLE: with exactly one of ${ANGLE_LIST.join(", ")} (${Object.entries(ANGLES).map(([k, v]) => `${k} = ${v}`).join("; ")}). Put the ANGLE line above NEW, never inside it. Read X LAB on the Board before you write: two of every three posts go to the angles winning on impressions and link clicks, the third to an angle with fewer than 5 posts, so every approach gets a fair test and the winners get more room. CRAFT: the first line is the hook and has to stand alone in a feed; one idea a post; talk to one trader, not to "traders"; never reuse a line that already ran; one or two tags a futures trader actually searches ($NQ $ES #futures #daytrading), never more; end on the link with utm_source=x&utm_medium=social&utm_content=<the angle> so clicks can be traced to the angle. NEW HOLDS ONLY THE WORDS THAT GO ON X, exactly as a stranger will read them: no label in front of the link (never Link: or URL:), no note about length, counts or how it weighs, no comment to the reviewer. Put any such note in WHY. The server counts the post itself and prints the count on the owner's card. LENGTH is weighed the way X weighs it: any link counts 23 whatever its length, emoji and arrows count 2 each, the cap is 280 and the server refuses anything over. Herald runs X as the company's social desk; any other desk with an idea for a post sends it to Herald with a memo instead of filing its own. THE ECLIPSE-X LINK: a post that sends people to Eclipse-X uses https://discord.gg/eclipse-x and no other Discord link; older invite codes in pages and notes are retired for posts, and the server swaps any it finds.`;
