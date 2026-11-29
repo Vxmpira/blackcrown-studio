@@ -235,6 +235,9 @@ app.use("/api", (req, res, next) => {
   // open them by link. They live under /api because the web server only
   // forwards /api to this process; anything else gets the admin page.
   if (req.path.startsWith("/renders/")) return next();
+  // the furnace's GPU worker has no admin session. Its two callbacks prove
+  // themselves with the render secret instead, checked in the routes.
+  if (req.path === "/render-note" || req.path === "/render-upload") return next();
   if (isAuthed(req)) return next();
   res.status(401).json({ error: "Not signed in." });
 });
@@ -3731,7 +3734,10 @@ function awsLedgerAdd(mins) {
   return l;
 }
 const awsJobs = new Map(); // job -> { status, error, notes: [] }
+const renderSecretOk = (req) => Boolean(PUBLISH_SECRET) && String(req.headers["x-render-secret"] || "") === PUBLISH_SECRET;
+const awsParts = new Map(); // job -> how many upload parts have landed
 app.post("/api/render-note", (req, res) => {
+  if (!renderSecretOk(req)) return res.status(403).json({ error: "no" });
   const { job, note } = req.body || {};
   const j = awsJobs.get(String(job || ""));
   if (j && note) {
@@ -3746,8 +3752,37 @@ app.post("/api/render-upload", express.raw({ type: () => true, limit: "400mb" })
   const job = String(req.headers["x-render-job"] || "").replace(/[^a-z0-9-]/gi, "").slice(0, 40);
   if (!PUBLISH_SECRET || secret !== PUBLISH_SECRET || !job) return res.status(403).json({ error: "no" });
   if (!req.body || !req.body.length) return res.status(400).json({ error: "empty" });
+  const final = path.join(RENDERS_DIR, `aws-${job}.mp4`);
+  const part = Number(req.headers["x-render-part"] || 0);
+  const parts = Number(req.headers["x-render-parts"] || 0);
+  if (parts > 0) {
+    // the worker sends the film in small parts, in order, because the web
+    // server in front of this process refuses large request bodies
+    try {
+      const tmp = `${final}.part`;
+      const got = awsParts.get(job) || 0;
+      if (part === got + 1) {
+        if (part === 1) fs.writeFileSync(tmp, req.body);
+        else fs.appendFileSync(tmp, req.body);
+        awsParts.set(job, part);
+      } else if (!(part >= 1 && part <= got)) {
+        // a part at or under `got` is a resend of one already stored: fine
+        return res.status(409).json({ error: `expected part ${got + 1}, got ${part}` });
+      }
+      if (part === parts && awsParts.get(job) === parts) {
+        fs.renameSync(tmp, final);
+        awsParts.delete(job);
+        const j = awsJobs.get(job);
+        if (j) j.status = "done";
+        agentLog("render", `furnace ${job}: footage received in ${parts} parts, ${Math.round(fs.statSync(final).size / 1024)}KB`);
+      }
+      return res.json({ ok: true, part });
+    } catch (e) {
+      return res.status(500).json({ error: String(e.message || e) });
+    }
+  }
   try {
-    fs.writeFileSync(path.join(RENDERS_DIR, `aws-${job}.mp4`), req.body);
+    fs.writeFileSync(final, req.body);
     const j = awsJobs.get(job);
     if (j) j.status = "done";
     agentLog("render", `furnace ${job}: footage received, ${Math.round(req.body.length / 1024)}KB`);
@@ -3786,6 +3821,7 @@ async function awsRenderVideo({ prompt, number, seconds }) {
   if (led.minutes >= AWS_RENDER_CAP_MIN) {
     throw new Error(`monthly GPU budget reached (${Math.round(led.minutes)} of ${AWS_RENDER_CAP_MIN} minutes); raise AWS_RENDER_MONTHLY_MINUTES in .env or wait for the new month`);
   }
+  if (!PUBLISH_SECRET) throw new Error("PUBLISH_SECRET is not set in .env, so a GPU worker could not hand its film back; set it and retry");
   const ec2 = new EC2.EC2Client({ region: AWS_REGION });
   const ssm = new SSM.SSMClient({ region: AWS_REGION });
   await awsReapStale(ec2, EC2);
@@ -3800,7 +3836,7 @@ async function awsRenderVideo({ prompt, number, seconds }) {
   const script = `#!/bin/bash
 set -uo pipefail
 JOB="${job}"; ADMIN="${ADMIN_PUBLIC_URL}"; SEC="${PUBLISH_SECRET}"
-note(){ curl -s -m 10 -X POST -H "content-type: application/json" -d "{\\"job\\":\\"$JOB\\",\\"note\\":\\"$1\\"}" "$ADMIN/api/render-note" >/dev/null 2>&1 || true; }
+note(){ curl -s -m 10 -X POST -H "content-type: application/json" -H "x-render-secret: $SEC" -d "{\\"job\\":\\"$JOB\\",\\"note\\":\\"$1\\"}" "$ADMIN/api/render-note" >/dev/null 2>&1 || true; }
 fail(){ note "FAILED: $1"; sleep 2; shutdown -h now; exit 1; }
 echo "${Buffer.from(String(prompt)).toString("base64")}" | base64 -d > /tmp/prompt.txt || fail "prompt decode"
 note "worker booted, installing stack"
@@ -3838,7 +3874,17 @@ else
   ffmpeg -y -i /tmp/seg0.mp4 -c:v libx264 -preset veryfast -crf 20 -movflags +faststart /tmp/out.mp4 || fail "encode"
 fi
 note "uploading"
-curl -s -m 300 -X POST -H "x-render-secret: $SEC" -H "x-render-job: $JOB" -H "content-type: video/mp4" --data-binary @/tmp/out.mp4 "$ADMIN/api/render-upload" || fail "upload"
+split -b 512k -d -a 4 /tmp/out.mp4 /tmp/part. || fail "split"
+N=$(ls /tmp/part.* | wc -l); i=0
+for f in $(ls /tmp/part.* | sort); do
+  i=$((i+1)); ok=0; code=000
+  for try in 1 2 3 4; do
+    code=$(curl -s -m 120 -o /dev/null -w "%{http_code}" -X POST -H "x-render-secret: $SEC" -H "x-render-job: $JOB" -H "x-render-part: $i" -H "x-render-parts: $N" -H "content-type: application/octet-stream" --data-binary @"$f" "$ADMIN/api/render-upload")
+    if [ "$code" = "200" ]; then ok=1; break; fi
+    sleep 5
+  done
+  [ "$ok" = "1" ] || fail "upload part $i of $N refused, HTTP $code"
+done
 note "complete"
 sleep 2
 shutdown -h now
@@ -3888,13 +3934,26 @@ shutdown -h now
     throw new Error(`could not launch a GPU worker: ${msg.slice(0, 180)}`);
   }
   const t0 = Date.now();
+  let polls = 0;
   try {
     for (;;) {
       await new Promise((r) => setTimeout(r, 15000));
       const j = awsJobs.get(job);
       if (j?.status === "done") break;
       if (j?.status === "failed") throw new Error(j.error || "worker reported failure");
-      if (Date.now() - t0 > 40 * 60 * 1000) throw new Error("GPU render timed out after 40 minutes");
+      const last = j?.notes?.length ? `Its last word: ${j.notes[j.notes.length - 1]}` : "It never reported in, so its script likely never started";
+      // once a minute, ask AWS whether the worker is still alive: one that has
+      // shut down without delivering will never deliver, so stop waiting
+      if (++polls % 4 === 0) {
+        let gone = false;
+        try {
+          const d = await ec2.send(new EC2.DescribeInstancesCommand({ InstanceIds: [instanceId] }));
+          const st = d?.Reservations?.[0]?.Instances?.[0]?.State?.Name;
+          gone = ["shutting-down", "terminated", "stopping", "stopped"].includes(st);
+        } catch {}
+        if (gone && awsJobs.get(job)?.status !== "done") throw new Error(`the GPU worker shut down without delivering its film. ${last}`);
+      }
+      if (Date.now() - t0 > 40 * 60 * 1000) throw new Error(`GPU render timed out after 40 minutes. ${last}`);
     }
   } catch (e) {
     try { await ec2.send(new EC2.TerminateInstancesCommand({ InstanceIds: [instanceId] })); } catch {}
