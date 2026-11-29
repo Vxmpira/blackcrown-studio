@@ -3856,17 +3856,60 @@ set -uo pipefail
 # whatever happens, this box turns itself off 50 minutes after boot
 (sleep 3000; shutdown -h now) >/dev/null 2>&1 &
 JOB="${job}"; ADMIN="${ADMIN_PUBLIC_URL}"; SEC="${PUBLISH_SECRET}"
-note(){ curl -s -m 10 -X POST -H "content-type: application/json" -H "x-render-secret: $SEC" -d "{\\"job\\":\\"$JOB\\",\\"note\\":\\"$1\\"}" "$ADMIN/api/render-note" >/dev/null 2>&1 || true; }
+export HOME=/root
+note(){ m=$(printf '%s' "$1" | tr -d '"\\\\' | tr '\\n\\r\\t' '   ' | cut -c1-300); curl -s -m 10 -X POST -H "content-type: application/json" -H "x-render-secret: $SEC" -d "{\\"job\\":\\"$JOB\\",\\"note\\":\\"$m\\"}" "$ADMIN/api/render-note" >/dev/null 2>&1 || true; }
 fail(){ note "FAILED: $1"; sleep 2; shutdown -h now; exit 1; }
+why(){ tail -c 220 "$1" 2>/dev/null; }
 echo "${Buffer.from(String(prompt)).toString("base64")}" | base64 -d > /tmp/prompt.txt || fail "prompt decode"
 note "worker booted, installing stack"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -y >/dev/null 2>&1; apt-get install -y ffmpeg python3-venv python3-pip >/dev/null 2>&1 || fail "apt install"
-python3 -m venv /opt/v || fail "venv"
-. /opt/v/bin/activate
-pip -q install --upgrade pip >/dev/null 2>&1
-pip -q install torch --index-url https://download.pytorch.org/whl/cu121 || fail "torch install"
-pip -q install diffusers transformers accelerate sentencepiece protobuf imageio imageio-ffmpeg opencv-python-headless || fail "diffusers install"
+# The model and its libraries need tens of GB, so work on the roomiest disk:
+# the image's own mount of the box's fast disk if it is there, else that disk
+# formatted here, else the system disk.
+free(){ df -Pk "$1" 2>/dev/null | awk 'NR==2{print $4}'; }
+BIG=/opt
+for d in /opt/dlami/nvme /mnt; do
+  if [ -d "$d" ] && [ "$(free "$d")" -gt "$(free "$BIG")" ]; then BIG="$d"; fi
+done
+if [ "$(free "$BIG")" -lt 60000000 ] && command -v lsblk >/dev/null 2>&1; then
+  for n in $(lsblk -dn -o NAME,TYPE | awk '$2=="disk"{print $1}'); do
+    if [ -z "$(lsblk -n -o MOUNTPOINT "/dev/$n" | tr -d '[:space:]')" ]; then
+      mkfs.ext4 -F -q "/dev/$n" >/dev/null 2>&1 && mkdir -p /mnt/big && mount "/dev/$n" /mnt/big && BIG=/mnt/big
+      break
+    fi
+  done
+fi
+mkdir -p "$BIG/w/tmp" "$BIG/w/hf" "$BIG/w/pip"
+export HF_HOME="$BIG/w/hf" TMPDIR="$BIG/w/tmp" PIP_CACHE_DIR="$BIG/w/pip"
+V="$BIG/w/v"
+GBFREE=$(( $(free "$BIG") / 1048576 ))
+# spare memory on disk, so loading the model cannot run the box out of RAM
+if [ "$GBFREE" -gt 60 ]; then (fallocate -l 16G "$BIG/w/swap" && chmod 600 "$BIG/w/swap" && mkswap "$BIG/w/swap" && swapon "$BIG/w/swap") >/dev/null 2>&1 || true; fi
+note "disk: $GBFREE GB free at $BIG"
+# Python: use what the image has. A fresh box often holds the apt lock for its
+# own first-boot updates, which is what failed the first run, so apt waits for
+# the lock and tries three times. If apt still will not cooperate, a
+# self-contained Python is fetched instead.
+mkenv(){
+  python3 -m venv "$V" >/tmp/env.log 2>&1 && return 0
+  for try in 1 2 3; do
+    apt-get -o DPkg::Lock::Timeout=180 update -y >>/tmp/env.log 2>&1
+    apt-get -o DPkg::Lock::Timeout=180 install -y python3-venv python3-pip >>/tmp/env.log 2>&1 && break
+    sleep 20
+  done
+  python3 -m venv "$V" >>/tmp/env.log 2>&1 && return 0
+  rm -rf "$V"
+  curl -LsSf -m 120 https://astral.sh/uv/install.sh 2>>/tmp/env.log | env UV_INSTALL_DIR=/usr/local/bin sh >>/tmp/env.log 2>&1
+  /usr/local/bin/uv venv --seed --python 3.11 "$V" >>/tmp/env.log 2>&1
+}
+mkenv || fail "python env: $(why /tmp/env.log)"
+note "python ready, installing libraries"
+"$V/bin/python" -m pip -q install --upgrade pip >/dev/null 2>&1
+"$V/bin/python" -m pip -q install torch --index-url https://download.pytorch.org/whl/cu121 >/tmp/pip.log 2>&1 || fail "torch install: $(why /tmp/pip.log)"
+"$V/bin/python" -m pip -q install diffusers transformers accelerate sentencepiece protobuf imageio imageio-ffmpeg opencv-python-headless >/tmp/pip.log 2>&1 || fail "diffusers install: $(why /tmp/pip.log)"
+# ffmpeg comes with the libraries, so no system package is needed for it
+FF=$(command -v ffmpeg || "$V/bin/python" -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())" 2>/tmp/ff.log) || fail "ffmpeg: $(why /tmp/ff.log)"
+[ -x "$FF" ] || fail "ffmpeg: no usable binary"
 note "stack ready, loading model"
 cat > /tmp/r.py <<'PYEOFX'
 import torch, sys
@@ -3876,6 +3919,11 @@ cap = torch.cuda.get_device_capability()[0]
 dtype = torch.bfloat16 if cap >= 8 else torch.float16
 pipe = LTXPipeline.from_pretrained("Lightricks/LTX-Video", torch_dtype=dtype)
 pipe.to("cuda")
+try:
+    pipe.vae.enable_tiling()
+except Exception:
+    pass
+print("model loaded", flush=True)
 prompt = open("/tmp/prompt.txt").read()
 neg = "text, letters, words, numbers, captions, subtitles, logos, watermarks, typography, ui, low quality, worst quality, deformed"
 segs = int(sys.argv[1]); frames = int(sys.argv[2])
@@ -3884,19 +3932,19 @@ for i in range(segs):
                num_frames=frames, num_inference_steps=30, guidance_scale=3.2).frames[0]
     export_to_video(out, f"/tmp/seg{i}.mp4", fps=24)
 PYEOFX
-python3 /tmp/r.py ${segs} ${segFrames} || fail "render"
+"$V/bin/python" /tmp/r.py ${segs} ${segFrames} >/tmp/r.log 2>&1 || fail "render: $(why /tmp/r.log)"
 note "render done, encoding"
 if [ ${segs} -gt 1 ]; then
   IN=""; FC=""
   for i in $(seq 0 $((${segs}-1))); do IN="$IN -i /tmp/seg$i.mp4"; FC="$FC[$i:v]"; done
-  ffmpeg -y $IN -filter_complex "\${FC}concat=n=${segs}:v=1:a=0[v]" -map "[v]" -c:v libx264 -preset veryfast -crf 20 -movflags +faststart /tmp/out.mp4 || fail "concat"
+  "$FF" -y $IN -filter_complex "\${FC}concat=n=${segs}:v=1:a=0[v]" -map "[v]" -c:v libx264 -preset veryfast -crf 20 -movflags +faststart /tmp/out.mp4 >/tmp/ff.log 2>&1 || fail "concat: $(why /tmp/ff.log)"
 else
-  ffmpeg -y -i /tmp/seg0.mp4 -c:v libx264 -preset veryfast -crf 20 -movflags +faststart /tmp/out.mp4 || fail "encode"
+  "$FF" -y -i /tmp/seg0.mp4 -c:v libx264 -preset veryfast -crf 20 -movflags +faststart /tmp/out.mp4 >/tmp/ff.log 2>&1 || fail "encode: $(why /tmp/ff.log)"
 fi
 note "uploading"
-split -b 512k -d -a 4 /tmp/out.mp4 /tmp/part. || fail "split"
-N=$(ls /tmp/part.* | wc -l); i=0
-for f in $(ls /tmp/part.* | sort); do
+mkdir -p /tmp/parts && split -b 512k -d -a 4 /tmp/out.mp4 /tmp/parts/p. || fail "split"
+N=$(ls /tmp/parts/p.* | wc -l); i=0
+for f in $(ls /tmp/parts/p.* | sort); do
   i=$((i+1)); ok=0; code=000
   for try in 1 2 3 4; do
     code=$(curl -s -m 120 -o /dev/null -w "%{http_code}" -X POST -H "x-render-secret: $SEC" -H "x-render-job: $JOB" -H "x-render-part: $i" -H "x-render-parts: $N" -H "content-type: application/octet-stream" --data-binary @"$f" "$ADMIN/api/render-upload")
