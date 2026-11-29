@@ -18,6 +18,7 @@ const PAGE_LABELS: Record<string, string> = {
   "eclipse-x": "Eclipse-X",
   collective: "Collective",
   lodestone: "LodeStone",
+  flowstone: "FlowStone",
   proof: "Proof",
   support: "Support",
 };
