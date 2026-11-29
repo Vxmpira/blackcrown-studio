@@ -3734,6 +3734,24 @@ function awsLedgerAdd(mins) {
   return l;
 }
 const awsJobs = new Map(); // job -> { status, error, notes: [] }
+// Every merge to main restarts this process, and a restart forgets awsJobs.
+// A render in flight at that moment used to vanish: the GPU box kept running
+// and nobody was left waiting for its film. So each launched worker is written
+// down here, and the boot check further down picks up whatever a restart cut off.
+const AWS_INFLIGHT_PATH = path.join(__dirname, "studio-furnace-inflight.json");
+function awsInflight() {
+  try {
+    const j = JSON.parse(fs.readFileSync(AWS_INFLIGHT_PATH, "utf8"));
+    return Array.isArray(j) ? j : [];
+  } catch {
+    return [];
+  }
+}
+function awsInflightSave(list) {
+  try { fs.writeFileSync(AWS_INFLIGHT_PATH, JSON.stringify(list)); } catch {}
+}
+const awsInflightDrop = (job) => awsInflightSave(awsInflight().filter((x) => x.job !== job));
+const furnaceResumes = new Map(); // ask number -> times a restart has already cut it off
 const renderSecretOk = (req) => Boolean(PUBLISH_SECRET) && String(req.headers["x-render-secret"] || "") === PUBLISH_SECRET;
 const awsParts = new Map(); // job -> how many upload parts have landed
 app.post("/api/render-note", (req, res) => {
@@ -3835,6 +3853,8 @@ async function awsRenderVideo({ prompt, number, seconds }) {
   const segs = Math.max(1, Math.min(5, Math.round((Number(seconds) || 32) / 8)));
   const script = `#!/bin/bash
 set -uo pipefail
+# whatever happens, this box turns itself off 50 minutes after boot
+(sleep 3000; shutdown -h now) >/dev/null 2>&1 &
 JOB="${job}"; ADMIN="${ADMIN_PUBLIC_URL}"; SEC="${PUBLISH_SECRET}"
 note(){ curl -s -m 10 -X POST -H "content-type: application/json" -H "x-render-secret: $SEC" -d "{\\"job\\":\\"$JOB\\",\\"note\\":\\"$1\\"}" "$ADMIN/api/render-note" >/dev/null 2>&1 || true; }
 fail(){ note "FAILED: $1"; sleep 2; shutdown -h now; exit 1; }
@@ -3934,6 +3954,8 @@ shutdown -h now
     throw new Error(`could not launch a GPU worker: ${msg.slice(0, 180)}`);
   }
   const t0 = Date.now();
+  awsInflightSave([...awsInflight().filter((x) => x.job !== job), { job, instanceId, number: number ?? null, at: t0, resumes: furnaceResumes.get(String(number)) || 0 }]);
+  furnaceResumes.delete(String(number));
   let polls = 0;
   try {
     for (;;) {
@@ -3959,14 +3981,62 @@ shutdown -h now
     try { await ec2.send(new EC2.TerminateInstancesCommand({ InstanceIds: [instanceId] })); } catch {}
     awsLedgerAdd((Date.now() - t0) / 60000);
     awsJobs.delete(job);
+    awsInflightDrop(job);
     throw e;
   }
   try { await ec2.send(new EC2.TerminateInstancesCommand({ InstanceIds: [instanceId] })); } catch {}
   const l = awsLedgerAdd((Date.now() - t0) / 60000);
   awsJobs.delete(job);
+  awsInflightDrop(job);
   agentLog("render", `furnace ${job}: delivered in ${Math.round((Date.now() - t0) / 60000)} min; ${Math.round(l.minutes)} of ${AWS_RENDER_CAP_MIN} GPU minutes used this month`);
   return `${ADMIN_PUBLIC_URL}/api/renders/aws-${job}.mp4`;
 }
+// Boot check: a worker still written down belongs to a render the last
+// restart cut off. Nothing in this process is waiting for it any more, so its
+// box is terminated and the render is started again, once. A second cut-off
+// stops and asks the owner, so a run of deploys cannot loop GPU sessions.
+async function furnaceRecover() {
+  const left = awsInflight();
+  if (!left.length) return [];
+  awsInflightSave([]);
+  let ec2 = null, EC2 = null;
+  try {
+    EC2 = await import("@aws-sdk/client-ec2");
+    ec2 = new EC2.EC2Client({ region: AWS_REGION });
+  } catch {}
+  const out = [];
+  for (const r of left) {
+    if (ec2 && r.instanceId) {
+      try { await ec2.send(new EC2.TerminateInstancesCommand({ InstanceIds: [r.instanceId] })); } catch {}
+    }
+    awsLedgerAdd(Math.min(50, Math.max(0, (Date.now() - Number(r.at || Date.now())) / 60000)));
+    const n = r.number;
+    let again = n != null && (r.resumes || 0) < 1;
+    if (again) {
+      furnaceResumes.set(String(n), (r.resumes || 0) + 1);
+      if (!retryCreative(String(n))) {
+        furnaceResumes.delete(String(n));
+        again = false;
+      }
+    }
+    agentLog("render", `furnace ${r.job}: cut off by a server restart${again ? `, #${n} started again` : ""}`);
+    const what = n != null ? `#${n} video render` : "A video render";
+    const msg = again
+      ? `**CORVID //** ${what} was cut off by a server restart. I have started it again and will post here when it lands or fails.`
+      : `**CORVID //** ${what} was cut off by a server restart${(r.resumes || 0) >= 1 ? " for the second time, so I stopped" : ""}.${n != null ? ` Say retry ${n} to run it again.` : ""}`;
+    try { await postToChannel(JOBS_CH.corvid, msg); } catch {}
+    out.push({ job: r.job, number: n, again });
+  }
+  return out;
+}
+setTimeout(() => furnaceRecover().catch(() => {}), 25000);
+// a standing sweep, so a GPU box nobody is waiting for cannot outlive its use
+setInterval(async () => {
+  try {
+    const EC2 = await import("@aws-sdk/client-ec2");
+    await awsReapStale(new EC2.EC2Client({ region: AWS_REGION }), EC2);
+  } catch {}
+}, 15 * 60 * 1000);
 
 // ---------------------------------------------------------------------------
 // THE BRAIN GALAXY: the vault as a graph. Built lazily on request and cached
