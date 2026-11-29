@@ -4,12 +4,15 @@ import {
   closeTicket,
   saveTuning,
   getPremarket,
+  getCarousel,
+  runCarouselNow,
   runPremarketNow,
   getExpressionShelf,
   uploadExpressions,
   type TunerData,
   type DeskCard,
   type BriefRun,
+  type CarouselRun,
   type CoachState,
   getCoach,
   runCoachNow,
@@ -49,12 +52,14 @@ export const Tuner: React.FC = () => {
   const [coach, setCoach] = useState<CoachState | null>(null);
   const [coaching, setCoaching] = useState(false);
   const [brief, setBrief] = useState<{ running: boolean; runs: BriefRun[]; tracks?: BriefTrack[] } | null>(null);
+  const [carousel, setCarousel] = useState<{ running: boolean; runs: CarouselRun[]; products: string[] } | null>(null);
   const [shelf, setShelf] = useState<ExpressionShelf | null>(null);
   const [stocking, setStocking] = useState<string | null>(null);
 
   const load = useCallback(() => {
     getTuning().then((d) => setData(d));
     getPremarket().then((b) => setBrief(b));
+    getCarousel().then((c) => setCarousel(c));
     getCoach().then((c) => setCoach(c));
     getExpressionShelf().then((x) => setShelf(x));
   }, []);
@@ -108,6 +113,13 @@ export const Tuner: React.FC = () => {
     const r = await runPremarketNow();
     if (!r.ok) setMsg(r.error || "Could not start the brief.");
     setBrief((b) => (b ? { ...b, running: true } : b));
+    window.setTimeout(load, 4000);
+  };
+
+  const onRunCarousel = async () => {
+    const r = await runCarouselNow();
+    if (!r.ok) setMsg(r.error || "Could not start the carousel.");
+    setCarousel((c) => (c ? { ...c, running: true } : c));
     window.setTimeout(load, 4000);
   };
 
@@ -329,6 +341,25 @@ export const Tuner: React.FC = () => {
               <span className="sv">none yet; the first review runs at the set time</span>
             </div>
           )}
+        </div>
+        <div className="sgroup">
+          <div className="sgroup-h">Carousel</div>
+          {["carousel.enabled", "carousel.hourEt"].map(field)}
+          <div className="brief-actions">
+            <button className="btn" onClick={onRunCarousel} disabled={Boolean(carousel?.running)}>
+              {carousel?.running ? "Painting six slides..." : "Make a carousel now"}
+            </button>
+          </div>
+          <div className="srow">
+            <span className="sk">Last run</span>
+            <span className="sv">
+              {carousel?.runs?.[0]
+                ? carousel.runs[0].ok
+                  ? `${carousel.runs[0].day} · ${carousel.runs[0].product} · ${carousel.runs[0].painted ?? 0} of 6 pictures · ${carousel.runs[0].fromTrends ?? 0} of 5 tags trending${carousel.runs[0].balance != null ? ` · Bloom at ${carousel.runs[0].balance}` : ""}`
+                  : `${carousel.runs[0].day} · failed: ${carousel.runs[0].error || "unknown"}`
+                : "none yet; each run spends 6 Bloom credits"}
+            </span>
+          </div>
         </div>
         <div className="sgroup">
           <div className="sgroup-h">Pre-market Brief</div>
