@@ -14,6 +14,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import { filmPlan } from "./brief-film.mjs";
 const STATE_PATH = path.join(__dirname, "studio-premarket.json");
 const BG = path.join(__dirname, "assets", "brief", "bg.png");
 const FONTS = path.join(__dirname, "assets", "fonts");
@@ -468,6 +469,55 @@ async function render(ass, seconds, name, starts = [0], sound = true, track = nu
 }
 
 // ---------------------------------------------------------------------------
+// 3b. the animated look. The frames are drawn by brief-film.mjs in its own
+// process (a two minute render must never stall the server); this side makes
+// the sound first, so the picture can move with it, then waits for the film.
+// ---------------------------------------------------------------------------
+function runProc(cmd, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    import("child_process").then(({ spawn }) => {
+      const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+      let out = "", err = "";
+      p.stdout.on("data", (d) => { out = (out + d).slice(-4000); });
+      p.stderr.on("data", (d) => { err = (err + d).slice(-4000); });
+      const timer = setTimeout(() => { try { p.kill("SIGKILL"); } catch {} reject(new Error(`timed out after ${Math.round(timeoutMs / 1000)}s`)); }, timeoutMs);
+      p.on("error", (e) => { clearTimeout(timer); reject(e); });
+      p.on("close", (code) => {
+        clearTimeout(timer);
+        if (code === 0) resolve(out);
+        else reject(new Error(err.split("\n").filter(Boolean).slice(-3).join(" | ").slice(0, 300) || `exit ${code}`));
+      });
+    }, reject);
+  });
+}
+async function renderFilm(data, name, sound = true, track = null, level = 22) {
+  await import("@napi-rs/canvas");                       // not installed: fail here, and the caller falls back to the classic look
+  const { default: ffmpegPath } = await import("ffmpeg-static");
+  fs.mkdirSync(deps.rendersDir, { recursive: true });
+  const plan = filmPlan(data);
+  const base = path.join(deps.rendersDir, name);
+  const audio = `${base}.m4a`, envelope = `${base}.env.wav`, jobFile = `${base}.job.json`, outFile = `${base}.mp4`;
+  const T = String(plan.seconds);
+  try {
+    if (sound) {
+      // the score, plus a small mono copy of it that the film reads to move on the beat
+      const graph = scoreGraph(plan.seconds, plan.starts, Boolean(track), level).replace("[1:a]", "[0:a]") + ";[aviz]aresample=8000,aformat=sample_fmts=s16:channel_layouts=mono[env]";
+      await runProc(ffmpegPath, ["-y", ...(track ? ["-stream_loop", "-1", "-i", path.join(MUSIC, track)] : []), "-filter_complex", graph,
+        "-map", "[aout]", "-t", T, "-c:a", "aac", "-b:a", "128k", "-ar", "44100", audio,
+        "-map", "[env]", "-t", T, "-c:a", "pcm_s16le", envelope], 180000);
+    } else {
+      await runProc(ffmpegPath, ["-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", T, "-c:a", "aac", "-b:a", "64k", audio], 60000);
+    }
+    fs.writeFileSync(jobFile, JSON.stringify({ ...data, out: outFile, audio, envelope: sound ? envelope : null, ffmpeg: ffmpegPath }));
+    await runProc(process.execPath, [path.join(__dirname, "brief-film.mjs"), jobFile], 12 * 60000);
+  } finally {
+    for (const f of [audio, envelope, jobFile, outFile.replace(/\.mp4$/, ".part.mp4")]) { try { fs.unlinkSync(f); } catch {} }
+  }
+  return { file: outFile, url: `${deps.publicUrl}/api/renders/${name}.mp4`, bytes: fs.statSync(outFile).size, seconds: plan.seconds };
+}
+export const _renderFilm = renderFilm;
+
+// ---------------------------------------------------------------------------
 // 4. the run
 // ---------------------------------------------------------------------------
 export const _render = render;
@@ -487,15 +537,46 @@ export async function runPremarket({ force = false, reason = "schedule" } = {}) 
     const wantSound = (deps.settings() || {}).sound !== false;
     let track = wantSound ? pickTrack(t.day) : null;
     let vid;
-    try {
-      vid = await render(ass, seconds, name, starts, wantSound, track, (deps.settings() || {}).musicLevel);
-    } catch (e) {
-      // a track ffmpeg cannot read must never cost the day's brief
-      if (!track) throw e;
-      deps.log(`track ${track} would not play (${String(e.message || e).slice(0, 120)}); using the built-in score`);
-      rec.trackError = track;
-      track = null;
-      vid = await render(ass, seconds, name, starts, wantSound, null, (deps.settings() || {}).musicLevel);
+    const lvl = (deps.settings() || {}).musicLevel;
+    // the animated look first. Anything that stops it (the drawing library missing, a
+    // track that will not decode, a slow box) falls through to the classic look below,
+    // so a problem with the new picture can never cost the day's brief.
+    if ((deps.settings() || {}).film !== false) {
+      const film = {
+        brief: { hook: brief.hook, stories: brief.stories },
+        rows: boardRows(feed.board),
+        calendar: (feed.calendar || []).slice(0, 4).map((c) => ({ time: clean(c.time, 9), title: clean(c.title, 44) })),
+        dateLabel: `${dateLabel}  ·  ${String(t.hour).padStart(2, "0")}:${String(t.minute).padStart(2, "0")} ET`,
+        items: (feed.items || []).map((i) => ({ utc: i.utc, impact: i.impact, dir: i.dir })),
+      };
+      try {
+        vid = await renderFilm(film, name, wantSound, track, lvl);
+        rec.look = "film";
+      } catch (e) {
+        deps.log(`animated look failed (${String(e.message || e).slice(0, 160)})${track ? "; trying it with the built-in score" : ""}`);
+        if (track) {
+          try {
+            vid = await renderFilm(film, name, wantSound, null, lvl);
+            rec.look = "film"; rec.trackError = track; track = null;
+          } catch (e2) {
+            deps.log(`animated look failed again (${String(e2.message || e2).slice(0, 160)}); using the classic look`);
+          }
+        }
+        if (!vid) rec.filmError = String(e.message || e).slice(0, 200);
+      }
+    }
+    if (!vid) {
+      rec.look = "classic";
+      try {
+        vid = await render(ass, seconds, name, starts, wantSound, track, lvl);
+      } catch (e) {
+        // a track ffmpeg cannot read must never cost the day's brief
+        if (!track) throw e;
+        deps.log(`track ${track} would not play (${String(e.message || e).slice(0, 120)}); using the built-in score`);
+        rec.trackError = track;
+        track = null;
+        vid = await render(ass, seconds, name, starts, wantSound, null, lvl);
+      }
     }
     rec.music = !wantSound ? "silent" : track || "built-in score";
     rec.url = vid.url;

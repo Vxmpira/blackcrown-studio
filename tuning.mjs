@@ -54,6 +54,7 @@ export const TUNING_SCHEMA = {
   "coach.post": { label: "Post the Coach's daily card in the boardroom", type: "bool", def: true },
   "brief.enabled": { label: "Pre-market Brief runs every market day", type: "bool", def: true },
   "brief.time": { label: "Brief start time, ET", type: "time", def: "05:30" },
+  "brief.film": { label: "Brief uses the animated look: moving ink, rolling numbers, the night's headlines along the bottom (off, or if it cannot render, the classic look is used)", type: "bool", def: true },
   "brief.sound": { label: "Brief plays its music score (off renders silent)", type: "bool", def: true },
   "brief.musicLevel": { label: "Brief music volume", unit: "%", min: 0, max: 100, step: 1, def: 22 },
   "brief.tiktokDrop": { label: "Drop the video and caption in the TikTok channel", type: "bool", def: true },
@@ -164,6 +165,7 @@ export const tune = {
   brief: () => ({
     enabled: tv("brief.enabled") !== false,
     time: tv("brief.time"),
+    film: tv("brief.film") !== false,
     sound: tv("brief.sound") !== false,
     musicLevel: Number(tv("brief.musicLevel") ?? 22),
     tiktokDrop: tv("brief.tiktokDrop") !== false,
