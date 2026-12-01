@@ -16,6 +16,7 @@
     "@aws-sdk/client-ec2": "^3.650.0",
     "@aws-sdk/client-ssm": "^3.650.0",
     "@discord/embedded-app-sdk": "^2.5.0",
+    "@napi-rs/canvas": "^1.2.1",
     "@remotion/cli": "^4.0.0",
     "@remotion/google-fonts": "^4.0.0",
     "@remotion/lambda": "^4.0.0",
