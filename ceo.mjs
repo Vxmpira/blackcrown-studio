@@ -3,7 +3,7 @@
 // to the owner on Discord, and on the owner's green light executes the change
 // itself: live site edits on this server, Bloom renders for creatives. The
 // owner's word is the only authority; Regent is the only hand that writes.
-import { xWeight, xClean, angleOf, ANGLE_LIST } from "./xlab.mjs";
+import { xWeight, xClean, angleOf, ANGLE_LIST, postProblem, repeatOf } from "./xlab.mjs";
 import { noteBody } from "./vault.mjs";
 import fs from "fs";
 import path from "path";
@@ -374,6 +374,12 @@ function preflightProposal(p) {
         if (media && !/^https?:\/\//i.test(media)) return "MEDIA, when present, must be the full https url of the rendered file";
         const body = String(section(detail, "NEW") || "").trim();
         if (!body) return "x posts need NEW carrying the exact final text";
+        // what is in NEW is posted to the public exactly as written, so it has to be the post
+        const notAPost = postProblem(body);
+        if (notAPost) return notAPost;
+        // X locks accounts that repeat themselves; a near copy of a recent or waiting post never goes out
+        const again = repeatOf(body);
+        if (again) return `this is ${Math.round(again.s * 100)}% the same words as a post ${again.queued ? "already approved and waiting" : "from the last 14 days"} ("${again.text}"). X treats near copies as spam and has locked the account for it. Say a different thing, or the same thing a truly different way`;
         const len = xWeight(body);
         if (len > 280) return `x posts cap at 280 as X weighs them (any link counts 23, emoji and arrows count 2); this one weighs ${len}. Cut ${len - 280} and refile`;
         // every X post is a test of one sales angle; the brief is the one house format that is always "news"
@@ -666,6 +672,7 @@ function doneSentence(p, r) {
   const d = String(p.detail || "");
   const plat = ((d.match(/PLATFORM:\s*([a-z0-9]+)/i) || [])[1] || "").toLowerCase();
   const xid = (String(r.msg).match(/\bpost (\d{15,22})\b/) || [])[1];
+  if (plat === "x" && /queued for X/i.test(r.msg)) return { what: `Approved and queued for X${angleOf(d) ? ` (angle: ${angleOf(d)})` : ""}. It is not posted yet: the queue sends one post at a time with a long gap so X does not lock the account.`, show: quote(section(d, "NEW"), 420), see: "" };
   if (plat === "x") return { what: `Posted on the brand X account${angleOf(d) ? ` (angle: ${angleOf(d)})` : ""}.`, show: quote(section(d, "NEW"), 420), see: xid ? `https://x.com/i/status/${xid}` : "" };
   if (plat === "youtube") return { what: "Handed to the publisher for YouTube.", show: quote(section(d, "NEW"), 300), see: "" };
   if (/job registered/i.test(r.msg)) return { what: "A scheduled report was registered; the server runs it from now on.", show: "", see: "" };
@@ -709,7 +716,7 @@ export function dailyBriefCard() {
   const todays = (state.executed || []).filter((e) => new Date(e.at).toLocaleDateString("en-CA", { timeZone: "America/New_York" }) === day).reverse();
   const ok = todays.filter((e) => e.ok), bad = todays.filter((e) => !e.ok);
   const is = (re) => (e) => re.test(String(e.result));
-  const xs = ok.filter(is(/posted to X/i));
+  const xs = ok.filter(is(/posted to X|queued for X/i));
   const yt = ok.filter(is(/youtube/i));
   const vid = ok.filter(is(/^rendering/i));
   const jobs = ok.filter(is(/job registered/i));
@@ -735,6 +742,10 @@ export function dailyBriefCard() {
     pend.length ? `**WAITING ON YOU** ${pend.length}\n${bullets(pend, (p) => `${clip(p.summary, 80)} (${p.author || "Corvid"})`)}` : "",
     vetoes.length ? `**VETOED BY REGENT** ${vetoes.length}\n${vetoes.slice(0, 5).map((l) => `• ${clip(l.text, 110)}`).join("\n")}` : "",
   ].filter(Boolean).join("\n");
+}
+// a plain note from Regent to the owner's channel, for the server to raise something that cannot wait
+export async function regentNote(text) {
+  await send(String(text).slice(0, 1800));
 }
 export async function sendDailyBrief(force = false) {
   const day = etDayKey();
@@ -1292,6 +1303,7 @@ async function execute(p) {
       platform: (platformLine || "unspecified").trim().toLowerCase(),
       content: postBody,
       angle: angleOf(p.detail),
+      author: p.author,
       media,
       number: p.number,
       summary: p.summary,

@@ -45,7 +45,7 @@ import {
 import { startGateway, wireGateway } from "./gateway.mjs";
 import { usageReport, callJSON, MODELS, startKeeper, keeperState } from "./llm.mjs";
 import { tune, tuningFlat, setTuning, TUNING_SCHEMA } from "./tuning.mjs";
-import { xWeight, recordPost as xRecord, idsToRead as xIdsToRead, storeMetrics as xStore, noteReadError as xReadErr, lastRead as xLastRead, scoreboardText as xScoreboard, xlabState, xClean } from "./xlab.mjs";
+import { xWeight, recordPost as xRecord, idsToRead as xIdsToRead, storeMetrics as xStore, noteReadError as xReadErr, lastRead as xLastRead, scoreboardText as xScoreboard, xlabState, xClean, enqueue as xEnqueue, dueNow as xDueNow, shiftQueue as xShift, setHold as xSetHold, clearHold as xClearHold, xHold, queueLine as xQueueLine, removeQueued as xRemoveQueued, retryLater as xRetry } from "./xlab.mjs";
 import { runCoach, coachState, coachCard, COACHED, addOrder } from "./coach.mjs";
 import { wireCro, refresh as croRefresh, croBoard, croTools, croState } from "./cro.mjs";
 import { wireBench, benchCall, inbox as benchInbox, benchState, benchFlag } from "./bench.mjs";
@@ -66,6 +66,7 @@ import {
   readPageSource,
   dailyBriefCard,
   sendDailyBrief,
+  regentNote,
 } from "./ceo.mjs";
 import { startStaff, wireStaff, staffStates, staffSetEnabled, staffRunCycle, staffAddTask, heraldCopyPass, staffHeal, staffLibrarian, staffVaultDir } from "./staff.mjs";
 import { wireVault, readNote, isNote } from "./vault.mjs";
@@ -1718,7 +1719,7 @@ async function xStatsLine() {
       }
     }
   }
-  return xScoreboard();
+  return `${xScoreboard()}\n${xQueueLine(tune.xPacing())}`;
 }
 app.get("/api/xlab", (_req, res) => res.json(xlabState()));
 // Crown's own counters (accounts, signups, views, referrers) from the Crown box,
@@ -3311,7 +3312,51 @@ async function postToX({ content, media }) {
     throw new Error(`X refused the post (${r.status}): ${JSON.stringify(j.errors || j.detail || j).slice(0, 160)}`);
   return j.data?.id || "";
 }
-async function publishPost({ platform, content, media, number, summary, angle }) {
+// One queued X post a tick at most, and only when the gap and the daily cap allow.
+// When X says the account is locked, everything stops and the owner is told once:
+// knocking on a locked account is itself what a bot does.
+let xSending = false;
+async function xQueueTick() {
+  if (xSending || !xConfigured()) return;
+  const cfg = tune.xPacing();
+  const item = xDueNow(cfg);
+  if (!item) return;
+  xSending = true;
+  try {
+    const id = await postToX({ content: item.content, media: item.media });
+    if (id) xRecord({ id, angle: item.angle, number: item.number, text: item.content });
+    xShift(cfg);
+    agentLog("ceo", `X post #${item.number || "?"} sent from the queue${id ? ` (post ${id})` : ""}`);
+  } catch (e) {
+    const why = String(e?.message || e);
+    if (/temporarily locked|account is locked|suspended|\(401\)/i.test(why)) {
+      xSetHold(/suspended/i.test(why) ? "X says the account is suspended" : "X says the account is temporarily locked", 12);
+      agentLog("error", `X queue stopped: ${why.slice(0, 160)}`);
+      regentNote(`**REGENT // X IS LOCKED** · ${new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })}\nX refused a post and says the brand account is locked.\n**WHAT I DID** Stopped all X posting. Nothing was lost: every approved post is still in the queue.\n**YOUR MOVE** Log in at https://x.com and complete the unlock. Posting resumes by itself within 12 hours, or right away from Settings, X pacing, Resume X.\n**X SAID** ${why.slice(0, 200)}`).catch(() => {});
+    } else if (!/X refused the post/i.test(why) && xRetry(item.number, 3)) {
+      // not an answer from X at all (network, upload): leave it at the front and try again in ten minutes
+      agentLog("error", `X post #${item.number || "?"} did not reach X, will retry: ${why.slice(0, 140)}`);
+    } else {
+      // this one post is the problem: drop it, tell its desk why, keep the queue moving
+      xShift(cfg, false);
+      agentLog("error", `X post #${item.number || "?"} refused and dropped: ${why.slice(0, 160)}`);
+      try {
+        const key = String(item.author || "").toLowerCase();
+        const text = `X refused #${item.number}: ${why.slice(0, 130)}. Fix and refile`;
+        if (key === "herald" || key === "steward" || key === "bard") staffAddTask(key, text, { from: "regent" });
+        else addTask(text, { from: "regent" });
+      } catch {}
+    }
+  } finally {
+    xSending = false;
+  }
+}
+setInterval(() => xQueueTick().catch(() => {}), 60 * 1000);
+app.post("/api/xlab/resume", (_req, res) => { xClearHold(); res.json({ ok: true, ...xlabState() }); });
+app.post("/api/xlab/hold", (req, res) => { xSetHold(String(req.body?.reason || "held by the owner"), Number(req.body?.hours) || 24); res.json({ ok: true, ...xlabState() }); });
+app.post("/api/xlab/unqueue", (req, res) => res.json({ ok: true, removed: xRemoveQueued(Number(req.body?.number)), ...xlabState() }));
+
+async function publishPost({ platform, content, media, number, summary, angle, author }) {
   // the last gate before the outside world: an ask filed before the house
   // invite rule (or approved from an old card) still goes out with the right link
   content = houseInvite(content);
@@ -3337,13 +3382,9 @@ async function publishPost({ platform, content, media, number, summary, angle })
         msg: "X posting needs X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_SECRET in the server .env; the owner creates these once in the X developer console, then restarts the service",
       };
     }
-    try {
-      const id = await postToX({ content, media });
-      if (id) xRecord({ id, angle, number, text: content });
-      return { ok: true, msg: `posted to X with the brand account${id ? ` (post ${id})` : ""}` };
-    } catch (e) {
-      return { ok: false, msg: `X publish failed: ${String(e.message || e).slice(0, 160)}` };
-    }
+    // Approved is not posted: the post joins a queue and the minute tick below
+    // sends it when its turn comes, so the account never posts in a burst.
+    return xEnqueue({ content, media, number, summary, angle, author }, tune.xPacing());
   }
   if (!PUBLISH_WEBHOOK) {
     return {
