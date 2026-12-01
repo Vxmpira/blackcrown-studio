@@ -16,6 +16,9 @@ import {
   type CoachState,
   getCoach,
   runCoachNow,
+  getXLab,
+  resumeX,
+  type XLabState,
   type BriefTrack,
   uploadBriefTrack,
   removeBriefTrack,
@@ -50,6 +53,7 @@ export const Tuner: React.FC = () => {
   const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [msg, setMsg] = useState<string | null>(null);
   const [coach, setCoach] = useState<CoachState | null>(null);
+  const [xlab, setXlab] = useState<XLabState | null>(null);
   const [coaching, setCoaching] = useState(false);
   const [brief, setBrief] = useState<{ running: boolean; runs: BriefRun[]; tracks?: BriefTrack[] } | null>(null);
   const [carousel, setCarousel] = useState<{ running: boolean; runs: CarouselRun[]; products: string[] } | null>(null);
@@ -61,6 +65,7 @@ export const Tuner: React.FC = () => {
     getPremarket().then((b) => setBrief(b));
     getCarousel().then((c) => setCarousel(c));
     getCoach().then((c) => setCoach(c));
+    getXLab().then((x) => setXlab(x));
     getExpressionShelf().then((x) => setShelf(x));
   }, []);
   useEffect(() => {
@@ -292,6 +297,27 @@ export const Tuner: React.FC = () => {
           <div className="sgroup-h">Crew rules</div>
           {["crew.queueCap", "crew.staleHours", "crew.wakeGapMin"].map(field)}
           {field("videos.tiktokDrop")}
+        </div>
+        <div className="sgroup">
+          <div className="sgroup-h">X pacing</div>
+          {["x.minGapMin", "x.dailyMax"].map(field)}
+          <div className="srow">
+            <span className="sk">Queue</span>
+            <span className="sv">
+              {xlab
+                ? xlab.hold
+                  ? `X has the account locked (${xlab.hold.reason}). ${xlab.queue.length} approved and waiting. Unlock at x.com, then press Resume.`
+                  : `${xlab.queue.length} approved and waiting${xlab.queue.length && xlab.nextAt > Date.now() ? `, next after ${new Date(xlab.nextAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}`
+                : "loading"}
+            </span>
+          </div>
+          {xlab?.hold ? (
+            <div className="brief-actions">
+              <button className="btn" onClick={async () => setXlab(await resumeX())}>
+                Resume X
+              </button>
+            </div>
+          ) : null}
         </div>
         <div className="sgroup">
           <div className="sgroup-h">The Coach</div>

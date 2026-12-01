@@ -1054,6 +1054,19 @@ export async function getCoach(): Promise<CoachState | null> {
     return null;
   }
 }
+export type XLabState = { queue: { number?: number; content: string; angle?: string }[]; hold: { until: number; reason: string } | null; nextAt: number };
+export async function getXLab(): Promise<XLabState | null> {
+  try {
+    const r = await fetch(`${BASE}/api/xlab`);
+    return r.ok ? r.json() : null;
+  } catch {
+    return null;
+  }
+}
+export async function resumeX(): Promise<XLabState | null> {
+  const r = await fetch(`${BASE}/api/xlab/resume`, { method: "POST" });
+  return r.ok ? r.json() : null;
+}
 export async function runCoachNow(): Promise<{ ok: boolean; msg?: string; today?: CoachDay }> {
   const r = await fetch(`${BASE}/api/coach/run`, { method: "POST" });
   return r.json().catch(() => ({ ok: false, msg: `HTTP ${r.status}` }));
