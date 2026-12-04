@@ -17,6 +17,8 @@ import {
   getCoach,
   runCoachNow,
   getXLab,
+  getCofounder,
+  type CofounderState,
   resumeX,
   type XLabState,
   type BriefTrack,
@@ -54,6 +56,7 @@ export const Tuner: React.FC = () => {
   const [msg, setMsg] = useState<string | null>(null);
   const [coach, setCoach] = useState<CoachState | null>(null);
   const [xlab, setXlab] = useState<XLabState | null>(null);
+  const [cof, setCof] = useState<CofounderState | null>(null);
   const [coaching, setCoaching] = useState(false);
   const [brief, setBrief] = useState<{ running: boolean; runs: BriefRun[]; tracks?: BriefTrack[] } | null>(null);
   const [carousel, setCarousel] = useState<{ running: boolean; runs: CarouselRun[]; products: string[] } | null>(null);
@@ -66,6 +69,7 @@ export const Tuner: React.FC = () => {
     getCarousel().then((c) => setCarousel(c));
     getCoach().then((c) => setCoach(c));
     getXLab().then((x) => setXlab(x));
+    getCofounder().then((c) => setCof(c));
     getExpressionShelf().then((x) => setShelf(x));
   }, []);
   useEffect(() => {
@@ -297,6 +301,18 @@ export const Tuner: React.FC = () => {
           <div className="sgroup-h">Crew rules</div>
           {["crew.queueCap", "crew.staleHours", "crew.wakeGapMin"].map(field)}
           {field("videos.tiktokDrop")}
+        </div>
+        <div className="sgroup">
+          <div className="sgroup-h">Co-founder session</div>
+          {["cofounder.enabled", "cofounder.maxPerDay"].map(field)}
+          <div className="srow">
+            <span className="sk">Her last orders</span>
+            <span className="sv">
+              {cof && cof.applied.length
+                ? cof.applied.slice(0, 3).map((o) => `${o.id}: ${o.done} applied, ${o.refused} refused`).join(" · ")
+                : "none yet"}
+            </span>
+          </div>
         </div>
         <div className="sgroup">
           <div className="sgroup-h">X pacing</div>
