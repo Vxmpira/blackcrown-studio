@@ -4940,7 +4940,7 @@ wireCofounder({
   sync: BRAIN_SYNC,
   git: brainGit,
   note: regentNote,
-  log: (text) => agentLog("ceo", text),
+  log: (text) => agentLog("cofounder", text),
   settings: () => tune.cofounder(),
 });
 app.listen(PORT, () => {
