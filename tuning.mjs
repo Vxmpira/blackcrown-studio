@@ -45,6 +45,8 @@ export const TUNING_SCHEMA = {
   "crew.queueCap": { label: "Open tasks per desk, max", unit: "tasks", min: 5, max: 60, step: 1, def: env("CREW_QUEUE_CAP", 15) },
   "crew.staleHours": { label: "Close tasks with no movement after", unit: "h", min: 12, max: 336, step: 12, def: env("CREW_STALE_HOURS", 72) },
   "crew.wakeGapMin": { label: "Desk-to-desk asks wake a desk at most every", unit: "min", min: 1, max: 240, step: 1, def: env("CREW_WAKE_GAP_MIN", 15) },
+  "cofounder.enabled": { label: "Co-founder session: the server publishes its status for her and applies the orders she sends (off stops both)", type: "bool", def: true },
+  "cofounder.maxPerDay": { label: "Co-founder session: most sets of orders applied in one day", unit: "sets", min: 1, max: 12, step: 1, def: 4 },
   "x.minGapMin": { label: "X: fewest minutes between two posts (posts wait in a queue; bursts are what got the account locked)", unit: "min", min: 20, max: 720, step: 5, def: 75 },
   "x.dailyMax": { label: "X: most posts in one day", unit: "posts", min: 1, max: 24, step: 1, def: 6 },
   "regent.dailyBrief": { label: "Regent posts one Daily Brief each evening: what shipped, what failed, what waits on you", type: "bool", def: true },
@@ -160,6 +162,7 @@ export const tune = {
   staleHours: () => Number(tv("crew.staleHours")),
   wakeGapMin: () => Number(tv("crew.wakeGapMin")),
   xPacing: () => ({ minGapMin: Math.min(720, Math.max(20, Number(tv("x.minGapMin")) || 75)), dailyMax: Math.min(24, Math.max(1, Number(tv("x.dailyMax")) || 6)) }),
+  cofounder: () => ({ enabled: tv("cofounder.enabled") !== false, maxPerDay: Math.min(12, Math.max(1, Number(tv("cofounder.maxPerDay")) || 4)) }),
   regentBrief: () => ({ on: tv("regent.dailyBrief") !== false, time: String(tv("regent.briefTime") || "20:00") }),
   coach: () => ({ enabled: tv("coach.enabled") !== false, time: String(tv("coach.time") || "04:45"), post: tv("coach.post") !== false }),
   brief: () => ({

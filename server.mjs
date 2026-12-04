@@ -45,6 +45,7 @@ import {
 import { startGateway, wireGateway } from "./gateway.mjs";
 import { usageReport, callJSON, MODELS, startKeeper, keeperState } from "./llm.mjs";
 import { tune, tuningFlat, setTuning, TUNING_SCHEMA } from "./tuning.mjs";
+import { wireCofounder, internalOk, cofounderState } from "./cofounder.mjs";
 import { xWeight, recordPost as xRecord, idsToRead as xIdsToRead, storeMetrics as xStore, noteReadError as xReadErr, lastRead as xLastRead, scoreboardText as xScoreboard, xlabState, xClean, enqueue as xEnqueue, dueNow as xDueNow, shiftQueue as xShift, setHold as xSetHold, clearHold as xClearHold, xHold, queueLine as xQueueLine, removeQueued as xRemoveQueued, retryLater as xRetry } from "./xlab.mjs";
 import { runCoach, coachState, coachCard, COACHED, addOrder } from "./coach.mjs";
 import { wireCro, refresh as croRefresh, croBoard, croTools, croState } from "./cro.mjs";
@@ -240,6 +241,8 @@ app.use("/api", (req, res, next) => {
   // themselves with the render secret instead, checked in the routes.
   if (req.path === "/render-note" || req.path === "/render-upload") return next();
   if (isAuthed(req)) return next();
+  // this process reading its own admin API for the co-founder bridge (a random key that never leaves memory)
+  if (internalOk(req)) return next();
   res.status(401).json({ error: "Not signed in." });
 });
 
@@ -4928,6 +4931,18 @@ try {
 startKeeper(); // keeps the desks' prompts warm in the model cache between bursts
 
 const PORT = process.env.PORT || 3001;
+// The co-founder: the owner's scheduled Claude session. It reads the admin through a
+// snapshot in the brain repo and sends orders back on a branch; cofounder.mjs holds its limits.
+app.get("/api/cofounder", (_req, res) => res.json(cofounderState()));
+wireCofounder({
+  port: PORT,
+  repoDir: BRAIN_REPO_DIR,
+  sync: BRAIN_SYNC,
+  git: brainGit,
+  note: regentNote,
+  log: (text) => agentLog("cofounder", text),
+  settings: () => tune.cofounder(),
+});
 app.listen(PORT, () => {
   console.log(`BlackCrown render + generation service on http://localhost:${PORT}`);
 });

@@ -1063,6 +1063,15 @@ export async function getXLab(): Promise<XLabState | null> {
     return null;
   }
 }
+export type CofounderState = { enabled: boolean; statusAt: number; applied: { id: string; at: number; done: number; refused: number; why: string }[] };
+export async function getCofounder(): Promise<CofounderState | null> {
+  try {
+    const r = await fetch(`${BASE}/api/cofounder`);
+    return r.ok ? r.json() : null;
+  } catch {
+    return null;
+  }
+}
 export async function resumeX(): Promise<XLabState | null> {
   const r = await fetch(`${BASE}/api/xlab/resume`, { method: "POST" });
   return r.ok ? r.json() : null;
