@@ -68,6 +68,7 @@ import {
   dailyBriefCard,
   sendDailyBrief,
   regentNote,
+  preflightProposal,
 } from "./ceo.mjs";
 import { startStaff, wireStaff, staffStates, staffSetEnabled, staffRunCycle, staffAddTask, heraldCopyPass, staffHeal, staffLibrarian, staffVaultDir } from "./staff.mjs";
 import { wireVault, readNote, isNote } from "./vault.mjs";
@@ -3438,6 +3439,7 @@ wireCeo({
   // longer order a full paid cycle on every bounce
   assignFix: (author, text) => {
     const key = String(author || "").toLowerCase();
+    if (key === "cofounder") return null; // her own post failed: she reads the result herself, no desk refiles it
     if (key === "herald" || key === "steward" || key === "bard") return staffAddTask(key, text, { from: "regent" });
     return addTask(text, { from: "regent" });
   },
@@ -4942,6 +4944,12 @@ wireCofounder({
   note: regentNote,
   log: (text) => agentLog("cofounder", text),
   settings: () => tune.cofounder(),
+  // approvals and her own posts go through the owner's own door: same record, same ledger, same done card
+  find: findProposal,
+  preflight: preflightProposal,
+  decide: (id, action, note) => ownerDecision(id, action, note, "cofounder"),
+  file: (list) => fileProposals(list, "Cofounder", { intake: false }),
+  platforms: () => PUBLISH_PLATFORMS,
 });
 app.listen(PORT, () => {
   console.log(`BlackCrown render + generation service on http://localhost:${PORT}`);

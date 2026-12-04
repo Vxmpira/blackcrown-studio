@@ -353,7 +353,7 @@ A proposal page like "korvus:path/file.js" or "crown:path/file" targets that pro
 // instead of ordering the desk to refile something that can only bounce again.
 const TICKET_KINDS = /^(ticket|bug|incident|server|backend|config|setting|behaviou?r|owner|engineering|infra|outage|blocker)$/;
 const NOT_PAGE_TEXT = /^\((behaviou?r|server|backend|logic|config|setting|flow|none on page|not on (the )?page|n\/?a)\b/i;
-function preflightProposal(p) {
+export function preflightProposal(p) {
   try {
     const kind = String(p.kind || "").toLowerCase();
     const detail = String(p.detail || "");
@@ -569,6 +569,8 @@ export async function receiveProposals(filed) {
   for (const v of verdicts) {
     const p = findProposal(v.id);
     if (!p) continue;
+    // decided while the review was thinking (an owner edit, a co-founder post): never reopen it or ask twice
+    if (p.status !== "pending") continue;
     if (v.action === "veto") {
       decideProposal(p.id, "reject", `Regent veto: ${v.note || "no case"}`, "regent");
       log("veto", `#${p.number} ${v.note || ""}`);

@@ -1932,7 +1932,7 @@ function normKind(kind) {
   return k.slice(0, 20) || "other";
 }
 
-export function fileProposals(list, author = "staff") {
+export function fileProposals(list, author = "staff", opts = {}) {
   const filed = [];
   let n = state.proposals.reduce((a, p) => Math.max(a, p.number || 0), 0) + 1;
   for (const p of (Array.isArray(list) ? list : []).slice(0, 3)) {
@@ -1964,7 +1964,8 @@ export function fileProposals(list, author = "staff") {
   if (filed.length) {
     state.proposals = state.proposals.slice(-60);
     saveState();
-    if (hooks.onFiled) {
+    // opts.intake false: the filer has already run the preflight law and decides it in the same breath
+    if (hooks.onFiled && opts.intake !== false) {
       hooks.onFiled(filed).catch((e) => log("error", `Regent intake failed: ${e.message || e}`));
     }
   }
