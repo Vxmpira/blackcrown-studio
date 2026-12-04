@@ -79,7 +79,9 @@ export async function buildStatus() {
   const [usage, tuning, agent, staff, ceo, jobs, crew, coach, xlab, brief, board] = await Promise.all(
     ["/api/usage", "/api/tuning", "/api/agent", "/api/staff", "/api/ceo", "/api/jobs", "/api/crew", "/api/coach", "/api/xlab", "/api/premarket", "/api/board"].map(get));
   const now = Date.now();
-  const logTail = (log, n = 12) => (log || []).slice(-n).map((l) => ({ at: iso(l.t), kind: l.kind, text: one(l.text, 240) }));
+  // the admin hands logs over newest first; sort anyway so this never depends on it
+  const logTail = (log, n = 12) => (log || []).slice().sort((a, b) => (b.t || 0) - (a.t || 0)).slice(0, n).map((l) => ({ at: iso(l.t), kind: l.kind, text: one(l.text, 240) }));
+  const when = (v) => (typeof v === "number" ? v : new Date(v || 0).getTime() || 0);
   const desk = (d, key) => d && ({
     key, name: d.name, enabled: d.enabled, status: one(d.status, 60), lastCycleAt: iso(d.lastCycleAt),
     hoursSinceCycle: d.lastCycleAt ? Math.round((now - d.lastCycleAt) / 360000) / 10 : null,
@@ -109,29 +111,33 @@ export async function buildStatus() {
     desks: [desk(agent, "corvid"), ...(((staff && staff.agents) || []).map((a) => desk(a, a.key)))].filter(Boolean),
     regent: ceo && {
       enabled: ceo.enabled, status: one(ceo.status, 60), model: ceo.model,
-      waitingOnOwner: props.filter((p) => p.status === "pending" && (ceo.asks || []).includes(p.id)).map((p) => ({ number: p.number, author: p.author, kind: p.kind, page: p.page, summary: one(p.summary, 160), hoursOld: Math.round((now - new Date(p.createdAt).getTime()) / 360000) / 10 })),
-      executed: (ceo.executed || []).slice(-25).map((e) => ({ number: e.number, at: e.at, ok: e.ok, summary: one(e.summary, 120), result: one(e.result, 220) })),
+      waitingOnOwner: (ceo.asks || []).filter((a) => a.status === "pending").map((a) => {
+        const p = props.find((x) => x.id === a.id) || {};
+        return { number: a.number, author: p.author, kind: a.kind, page: a.page, summary: one(a.summary, 160), detail: one(a.detail, 400), hoursOld: p.createdAt ? Math.round((now - when(p.createdAt)) / 360000) / 10 : null };
+      }),
+      executed: (ceo.executed || []).slice().sort((a, b) => when(b.at) - when(a.at)).slice(0, 25).map((e) => ({ number: e.number, at: iso(when(e.at)), ok: e.ok, summary: one(e.summary, 120), result: one(e.result, 220) })),
       log: logTail(ceo.log),
     },
     proposals: {
-      last7Days: props.filter((p) => now - new Date(p.createdAt).getTime() < 7 * 86400000).reduce((m, p) => { m[p.status] = (m[p.status] || 0) + 1; return m; }, {}),
+      last7Days: props.filter((p) => now - when(p.createdAt) < 7 * 86400000).reduce((m, p) => { m[p.status] = (m[p.status] || 0) + 1; return m; }, {}),
       recentlyTurnedDown: props.filter((p) => /reject|veto|bounc/i.test(p.status)).slice(-10).map((p) => ({ number: p.number, author: p.author, summary: one(p.summary, 120), note: one(p.note, 220) })),
     },
-    coach: coach && { day: coach.today?.day, bottleneck: one(coach.today?.bottleneck, 400), team: one(coach.today?.team, 500), desks: coach.today?.desks, standingOrders: coach.orders, lastError: coach.lastError || undefined },
+    coach: coach && { day: coach.today?.day, bottleneck: one(coach.today?.bottleneck, 400), team: one(coach.today?.team, 500), desks: coach.today?.desks, forOwner: coach.today?.owner, standingOrders: coach.orders, gradesByDay: (coach.history || []).slice(-7).map((h) => ({ day: h.day, grades: h.grades })), lastError: coach.lastError || undefined },
     x: xlab && {
       scoreboard: xlab.rows, total: xlab.total, untestedAngles: xlab.untested, lastRead: xlab.lastRead,
-      lockedByX: xlab.hold || null,
+      hold: xlab.hold ? { reason: one(xlab.hold.reason, 200), since: iso(xlab.hold.since), until: iso(xlab.hold.until) } : null,
       queue: (xlab.queue || []).map((q) => ({ number: q.number, angle: q.angle, author: q.author, text: one(q.content, 300) })),
-      recentPosts: (xlab.posts || []).slice(0, 15).map((p) => ({ at: iso(p.at), number: p.number, angle: p.angle, text: one(p.text, 200), impressions: p.m?.impressions, linkClicks: p.m?.url_link_clicks ?? p.m?.clicks })),
+      nextPostAt: xlab.nextAt ? iso(xlab.nextAt) : null,
+      recentPosts: (xlab.posts || []).slice(0, 15).map((p) => ({ at: iso(p.at), number: p.number, angle: p.angle, text: one(p.text, 200), impressions: p.m?.imp, linkClicks: p.m?.clicks, profileClicks: p.m?.profile })),
     },
     brief: brief && {
       settings: brief.settings,
-      runs: (brief.runs || []).slice().sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 7).map((r) => ({ day: r.day, ok: r.ok, look: r.look, hook: one(r.hook, 100), music: r.music, mb: r.mb, error: one(r.error || r.filmError, 200) || undefined, reason: r.reason })),
+      runs: (brief.runs || []).slice().sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 7).map((r) => ({ day: r.day, ok: r.ok, look: r.look, hook: one(r.hook, 100), music: r.music, mb: r.mb, error: one(r.error, 200) || undefined, filmError: one(r.filmError, 200) || undefined, reason: r.reason })),
     },
     reports: ((jobs && jobs.jobs) || []).map((j) => ({ id: j.id, name: one(j.name, 80), enabled: j.enabled, hour: j.hour, channel: j.channel, lastRunAt: iso(j.lastRunAt) })),
     crew: crew && {
       openTickets: (crew.tickets || []).filter((t) => t.status === "open").map((t) => ({ id: t.id, what: one(t.what, 240), evidence: one(t.evidence, 160), desks: t.desks, count: t.count, hoursOld: Math.round((now - t.firstAt) / 360000) / 10 })),
-      openToolGaps: (crew.gaps || []).filter((g) => g.status === "open").slice(-15).map((g) => ({ id: g.id, what: one(g.what, 200), desks: g.desks, count: g.count })),
+      openToolGaps: (crew.gaps || []).filter((g) => g.status === "open").slice(-15).map((g) => ({ id: g.id, what: one(g.what, 200), context: one(g.context, 160), desks: g.desks, count: g.count })),
       requestsLast24h: (crew.requests || []).filter((r) => now - r.at < 86400000).reduce((m, r) => { m[r.status] = (m[r.status] || 0) + 1; return m; }, {}),
     },
     board: typeof board === "string" ? board.slice(0, 14000) : null,
@@ -156,7 +162,7 @@ function statusMarkdown(s) {
     s.regent ? `- Regent: ${s.regent.enabled ? "on" : "OFF"}, ${s.regent.waitingOnOwner.length} asks waiting on the owner` : "",
     "",
     "## Publication",
-    s.x ? `- X: ${s.x.lockedByX ? "LOCKED BY X (" + s.x.lockedByX.reason + ")" : "open"}, ${s.x.queue.length} approved and waiting, ${s.x.total} posts scored` : "",
+    s.x ? `- X: ${s.x.hold ? "ON HOLD (" + s.x.hold.reason + ")" : "open"}, ${s.x.queue.length} approved and waiting, ${s.x.total} posts scored` : "",
     s.brief ? `- Brief: ${(s.brief.runs || []).slice(0, 5).map((r) => `${r.day} ${r.ok ? (r.look || "ok") : "FAILED"}`).join(", ") || "no runs"}` : "",
     "",
     "## Open tickets",
