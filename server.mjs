@@ -46,6 +46,7 @@ import { startGateway, wireGateway } from "./gateway.mjs";
 import { usageReport, callJSON, MODELS, startKeeper, keeperState } from "./llm.mjs";
 import { tune, tuningFlat, setTuning, TUNING_SCHEMA } from "./tuning.mjs";
 import { wireCofounder, internalOk, cofounderState } from "./cofounder.mjs";
+import { recapPost, refreshPosted } from "./recaps.mjs";
 import { xWeight, recordPost as xRecord, idsToRead as xIdsToRead, storeMetrics as xStore, noteReadError as xReadErr, lastRead as xLastRead, scoreboardText as xScoreboard, xlabState, xClean, enqueue as xEnqueue, dueNow as xDueNow, shiftQueue as xShift, setHold as xSetHold, clearHold as xClearHold, xHold, queueLine as xQueueLine, removeQueued as xRemoveQueued, retryLater as xRetry } from "./xlab.mjs";
 import { runCoach, coachState, coachCard, COACHED, addOrder } from "./coach.mjs";
 import { wireCro, refresh as croRefresh, croBoard, croTools, croState } from "./cro.mjs";
@@ -2160,70 +2161,19 @@ const recapState = () => {
     return { posted: [], primed: false, log: [] };
   }
 };
-const money = (n) => `${n < 0 ? "-" : "+"}$${Math.abs(Number(n) || 0).toFixed(2)}`;
-// an index futures price: points with two decimals, no dollar sign
-const px = (n) => (n == null || !Number.isFinite(Number(n)) ? "n/a" : Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-const pt = (n) => `${Math.abs(Number(n)).toFixed(2)} points`;
-const etClock = (iso) => {
-  try {
-    return new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET";
-  } catch {
-    return "";
-  }
+// The words of a post (Why did you enter, Lesson's learned and the rest) live in recaps.mjs.
+// RECAP_STYLE goes up when that wording changes: the posts already up then get their two
+// lines rewritten once, numbers untouched.
+const RECAP_STYLE = 2;
+const recapApi = async (method, pathname, body) => {
+  const r = await fetch(`https://discord.com/api/v10${pathname}`, {
+    method,
+    headers: { authorization: `Bot ${(process.env.DISCORD_BOT_TOKEN || "").trim()}`, ...(body ? { "content-type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15000),
+  });
+  return { ok: r.ok, status: r.status, json: await r.json().catch(() => null) };
 };
-// what the numbers of one trade teach, in a sentence; no model call, no guessing.
-// mfe and mae are the furthest the trade ran for and against the entry, in points.
-function recapLesson(t) {
-  const win = (Number(t.pnl) || 0) > 0;
-  const why = String(t.reason || "").toLowerCase();
-  const mfe = Math.abs(Number(t.mfe) || 0), mae = Math.abs(Number(t.mae) || 0);
-  const stop0 = t.init_stop_px ?? t.stop_px;
-  const stopDist = stop0 != null ? Math.abs(Number(t.entry_px) - Number(stop0)) : 0;
-  const ran = mfe >= 0.25 ? pt(mfe) : null;
-  const against = mae >= 0.25 ? pt(mae) : null;
-  if (why === "target") return `The read held: price reached the target${against ? `, after going ${against} against the entry first. Holding through the pullback is what paid` : " without going against the entry"}.`;
-  if (why === "stop at entry") return `It ran ${ran || "one stop distance"} in favor, so the stop was moved up to the entry, and the turn closed it there. The idea was right at first; protecting the trade meant giving back only the cost.`;
-  if (why === "stop") return ran && stopDist && mfe >= stopDist * 0.5
-    ? `It ran ${ran} in favor, then turned and hit the stop. The read was right at first; the trade gave it all back before the target.`
-    : `Price never followed the setup${ran ? ` (the best it showed was ${ran})` : ""} and the stop took it out. On this one the market did not agree with the read, and the stop kept the loss to plan.`;
-  if (why === "gap closed") return win
-    ? `The gap to the sister index closed, which was the whole trade, so it was closed for a gain without waiting for the target.`
-    : `The gap to the sister index closed without this market moving our way, so the reason for the trade was gone and it was closed at a loss.`;
-  if (why.includes("time") || why.includes("flat")) return win
-    ? `Neither the target nor the stop was reached: ${why.includes("flat") ? "the session ended" : "time ran out"} with a gain${ran ? `, the best it showed was ${ran}` : ""}. The move was real but slow.`
-    : `Neither the target nor the stop was reached: ${why.includes("flat") ? "the session ended" : "time ran out"} under water${ran ? `, the best it showed was ${ran} in favor` : ", and it never went in favor"}. The setup did not move price enough to matter.`;
-  return win ? "Closed for a gain." : "Closed for a loss.";
-}
-function recapPost(t) {
-  const long = (t.side || "long") === "long";
-  const stop0 = t.init_stop_px ?? t.stop_px;
-  const planned = t.target_px != null && stop0 != null && Math.abs(t.entry_px - stop0) > 0 ? Math.abs(t.target_px - t.entry_px) / Math.abs(t.entry_px - stop0) : null;
-  const ratio = (x) => (Math.abs(x - Math.round(x)) < 0.05 ? String(Math.round(x)) : x.toFixed(1));
-  const rr = planned != null ? `1:${ratio(planned)}` : "n/a";
-  const qty = Number(t.qty) || 1;
-  const note = String(t.note || "").trim().replace(/\.+$/, "");
-  const why = [t.family ? `${t.family} setup` : "", note].filter(Boolean).join(": ") || "the strategy's entry rule fired";
-  // the forum's own template: plain labels, one per line
-  const lines = [
-    `> Ticker: **${t.sym}**`,
-    `> Direction: ${long ? "Long" : "Short"}`,
-    `> Entry: ${px(t.entry_px)}, ${etClock(t.entry_utc)}`,
-    `> Exit: ${px(t.exit_px)}, ${etClock(t.exit_utc)}${t.reason ? ` (${String(t.reason).replace(/_/g, " ")})` : ""}`,
-    `> RR: ${rr}`,
-    `> TP: ${px(t.target_px)}`,
-    `> SL: ${px(stop0)}`,
-    `> CMP: ${px(t.cmp)}`,
-    `> Net PnL: ${money(t.pnl)}${t.r != null ? ` (${Number(t.r) >= 0 ? "+" : ""}${Number(t.r).toFixed(2)}R)` : ""}, ${qty} contract${qty === 1 ? "" : "s"}`,
-    `> Why did you enter: ${why}.`,
-    `> Lesson's learned: ${recapLesson(t)}`,
-    t.simTag ? "" : `-# Korvus futures lab · simulated`,
-  ].filter(Boolean);
-  return {
-    title: `${t.sym} ${long ? "Long" : "Short"} · ${money(t.pnl)}${t.family ? ` · ${t.family}` : ""}`.slice(0, 96),
-    content: lines.join("\n").slice(0, 1990),
-    win: (Number(t.pnl) || 0) > 0,
-  };
-}
 let recapForum = { at: 0, id: "", tags: [], err: "" };
 async function findRecapForum() {
   if (recapForum.id && Date.now() - recapForum.at < 6 * 3600000) return recapForum;
@@ -2240,7 +2190,7 @@ async function findRecapForum() {
     }
     const ch = await (await fetch(`https://discord.com/api/v10/channels/${id}`, { headers: H })).json();
     if (!ch || !ch.id) return (recapForum = { at: 0, id: "", tags: [], err: `the bot cannot read the trade-recaps channel (${ch?.message || "no answer"})` });
-    return (recapForum = { at: Date.now(), id, tags: ch.available_tags || [], err: "" });
+    return (recapForum = { at: Date.now(), id, guild: ch.guild_id || gid, tags: ch.available_tags || [], err: "" });
   } catch (e) {
     return (recapForum = { at: 0, id: "", tags: [], err: String(e?.message || e).slice(0, 120) });
   }
@@ -2311,6 +2261,23 @@ async function tradeRecapsTick() {
       fs.writeFileSync(RECAPS_PATH, JSON.stringify(st, null, 2));
       return;
     }
+    if (st.style !== RECAP_STYLE) {
+      const forumNow = await findRecapForum();
+      if (forumNow.id && forumNow.guild) {
+        let res;
+        try {
+          res = await refreshPosted({ api: recapApi, guildId: forumNow.guild, forumId: forumNow.id, trades: closed.filter((t) => st.futPosted.includes(t.id)) });
+        } catch (e) {
+          res = { ok: false, what: `recap wording refresh failed (${String(e?.message || e).slice(0, 80)})`, threads: {} };
+        }
+        st.threads = Object.fromEntries(Object.entries({ ...(st.threads || {}), ...res.threads }).slice(-400));
+        st.styleTries = (st.styleTries || 0) + 1;
+        // done, or tried five times: either way stop, so a forum the bot cannot edit is not asked forever
+        if (res.ok || st.styleTries >= 5) { st.style = RECAP_STYLE; st.styleTries = 0; }
+        st.log = [{ at: Date.now(), ok: res.ok, what: res.what }, ...(st.log || [])].slice(0, 20);
+        fs.writeFileSync(RECAPS_PATH, JSON.stringify(st, null, 2));
+      }
+    }
     const fresh = closed.filter((t) => !st.futPosted.includes(t.id)).slice(0, 3);
     if (!fresh.length) {
       fs.writeFileSync(RECAPS_PATH, JSON.stringify(st, null, 2)); // keeps the crowns current
@@ -2339,6 +2306,7 @@ async function tradeRecapsTick() {
       st.log = [{ at: Date.now(), ok: r.ok, what: r.ok ? `${p.title}` : `${t.sym}: Discord refused the post (${r.status} ${String(j?.message || "").slice(0, 80)})` }, ...(st.log || [])].slice(0, 20);
       // a refused post is retried on the next tick, except a shape Discord will never take
       if (r.ok || r.status === 400) st.futPosted = [...st.futPosted, t.id].slice(-2000);
+      if (r.ok && j?.id) st.threads = Object.fromEntries(Object.entries({ ...(st.threads || {}), [t.id]: j.id }).slice(-400));
       fs.writeFileSync(RECAPS_PATH, JSON.stringify(st, null, 2));
       if (!r.ok) break;
     }
