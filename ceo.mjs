@@ -345,6 +345,18 @@ A proposal page like "korvus:path/file.js" or "crown:path/file" targets that pro
 // ---------------------------------------------------------------------------
 // intake: Corvid files proposals
 // ---------------------------------------------------------------------------
+// What the review reads of one filing. A post ask is shown whole: its NEW is
+// the public text and sits last, after WHAT and WHY, so a 600 character view
+// ended inside it or before it and complete posts were vetoed as "cut off" or
+// "no post text". Any other filing keeps the short view, and a view that was
+// trimmed says so, because the trim is the server's doing and not the desk's.
+const REVIEW_VIEW = 600;
+export function reviewDetail(p) {
+  const d = String((p && p.detail) || "");
+  const isPost = String((p && p.kind) || "").toLowerCase() === "post" || /PLATFORM:\s*\S/i.test(d);
+  if (isPost || d.length <= REVIEW_VIEW) return d;
+  return `${d.slice(0, REVIEW_VIEW)} [view trimmed here by the server for length; the full text is on file]`;
+}
 // preflight: a filing that would predictably fail never reaches the owner.
 // It bounces straight back to the desk that filed it, with the reason.
 // An ask that is really a problem report (how a server behaves, a setting, an
@@ -556,7 +568,7 @@ export async function receiveProposals(filed) {
       `What the data says (Patterns):\n${brainFile("Patterns.md").body.slice(0, 1000)}`,
       ...(deps.cro ? [String(deps.cro() || "").slice(0, 2600)].filter(Boolean) : []),
       `Filings:\n${JSON.stringify(
-        filed.map((p) => ({ id: p.id, number: p.number, page: p.page, kind: p.kind, summary: p.summary, detail: p.detail.slice(0, 600) }))
+        filed.map((p) => ({ id: p.id, number: p.number, page: p.page, kind: p.kind, summary: p.summary, detail: reviewDetail(p) }))
       )}`,
     ].join("\n\n");
     const out = await think(REVIEW_SYSTEM, user, 1400);
