@@ -1663,11 +1663,38 @@ function brandTrafficLine() {
 }
 // resolved on use: INTEL_STATUS_URL is declared further down the file
 const trafficUrl = () => process.env.KORVUS_TRAFFIC_URL || INTEL_STATUS_URL.replace(/intel-status\/?$/, "traffic");
-let korvusTraffic = { at: 0, line: "" };
+let korvusTraffic = { at: 0, line: "", members: null };
+// registered accounts on Korvus, from the members block of the same feed call.
+// Counts only: the feed never carries a name, an address or an id.
+const isCount = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+const orMissing = (v) => (isCount(v) ? v : "not instrumented yet");
+function korvusMembersLine(m) {
+  if (!m || !isCount(m.total)) return `KORVUS MEMBERS: not instrumented yet (${m && m.error ? `the Korvus box could not read its accounts table: ${String(m.error).slice(0, 40)}` : "the Korvus feed carried no member counts"})`;
+  const weeks = Array.isArray(m.new_by_week) && m.new_by_week.every(isCount) ? m.new_by_week.join(", ") : "not instrumented yet";
+  return (
+    `KORVUS MEMBERS (registered accounts on the Korvus server, counts only${m.as_of_utc ? `, as of ${m.as_of_utc} UTC` : ""}): ` +
+    `accounts ${m.total}, emails verified ${orMissing(m.verified)}, on the Operator tier ${orMissing(m.pro)} (includes any promoted by hand), ` +
+    `live subscriptions ${orMissing(m.subscribed)} (the paying count), trialing ${orMissing(m.trialing)}; ` +
+    `new accounts per 7 day window, newest first: ${weeks}`
+  );
+}
+// the owner's user goal (Dec 4th, 2026): registered accounts on Korvus plus
+// Crown, free and paid. A side that cannot be read counts as zero and is named.
+function usersLine(m, a) {
+  const k = m && isCount(m.total) ? m.total : null, c = a && isCount(a.total) ? a.total : null;
+  const kp = m && isCount(m.subscribed) ? m.subscribed : null, cp = a && isCount(a.total) ? (isCount(a.pro) ? a.pro : 0) : null;
+  const side = (v) => (v === null ? "not instrumented yet" : v);
+  return (
+    `USERS (registered accounts on Korvus plus Crown, free and paid; Eclipse-X members are counted beside this, not inside it; totals may include the owner's own test accounts): ` +
+    `${(k || 0) + (c || 0)} = Korvus ${side(k)} + Crown ${side(c)}; ` +
+    `PAYING MEMBERS ${(kp || 0) + (cp || 0)} = Korvus ${side(kp)} + Crown ${side(cp)}` +
+    (k === null || c === null || kp === null || cp === null ? ". A side marked not instrumented yet is counted as zero, so the total is a floor" : "")
+  );
+}
 async function korvusTrafficLine() {
   if (!INTEL_KEY) return "KORVUS.INDUSTRIES TRAFFIC: not wired, KORVUS_INTEL_KEY is missing on the admin box";
   if (korvusTraffic.line && Date.now() - korvusTraffic.at < 10 * 60000) return korvusTraffic.line;
-  let line;
+  let line, members = null;
   try {
     const r = await fetch(`${trafficUrl()}?days=14`, { headers: { "X-Intel-Key": INTEL_KEY }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -1675,6 +1702,7 @@ async function korvusTrafficLine() {
     if (j.error) throw new Error(j.error);
     const w = j.last7 || {}, p = j.prior7 || {}, st = w.step || {};
     const g = (o, k) => (o && o[k]) || 0;
+    members = j.members && typeof j.members === "object" ? j.members : null;
     line =
       `KORVUS.INDUSTRIES TRAFFIC (counted on the Korvus server since ${j.counting_since || "today"}, last 7 days, the 7 before in brackets): ` +
       `human page views ${listed(w.view_h, p.view_h)}; crawler hits ${listed(w.view_b)}; human sources ${listed(w.src)}; ` +
@@ -1685,7 +1713,7 @@ async function korvusTrafficLine() {
   } catch (e) {
     line = `KORVUS.INDUSTRIES TRAFFIC: the Korvus feed did not answer (${String(e?.message || e).slice(0, 80)}), counts show again when it does`;
   }
-  korvusTraffic = { at: Date.now(), line };
+  korvusTraffic = { at: Date.now(), line, members };
   return line;
 }
 async function xStatsLine() {
@@ -1729,18 +1757,19 @@ async function xStatsLine() {
 app.get("/api/xlab", (_req, res) => res.json(xlabState()));
 // Crown's own counters (accounts, signups, views, referrers) from the Crown box,
 // behind CROWN_FEED_KEY, the same value in both boxes' .env
-let crownNums = { at: 0, line: "" };
+let crownNums = { at: 0, line: "", accounts: null };
 async function crownNumbersLine() {
   const key = (process.env.CROWN_FEED_KEY || "").trim();
   if (!key) return "BLACKCROWN-INTELLIGENCE.COM (Crown) NUMBERS: not wired yet; the owner sets one shared CROWN_FEED_KEY in the admin box's and the Crown box's .env and restarts both";
   if (crownNums.line && Date.now() - crownNums.at < 10 * 60000) return crownNums.line;
-  let line;
+  let line, accounts = null;
   try {
     const url = process.env.CROWN_FEED_URL || "https://blackcrown-intelligence.com/api/feed/overview";
     const r = await fetch(url, { headers: { "x-feed-key": key }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}${r.status === 403 ? ", the two CROWN_FEED_KEY values differ" : ""}`);
     const j = await r.json();
     const a = j.accounts || {}, t = j.traffic || {};
+    accounts = j.accounts && typeof j.accounts === "object" ? j.accounts : null;
     const pairs = (list, k) => (list || []).map((x) => `${x[k] || "?"} ${x.c}`).join(", ") || "none";
     line =
       `BLACKCROWN-INTELLIGENCE.COM (Crown's own counters, last 7 days, the 7 before in brackets): views ${t.d7?.views ?? "?"} (${t.prior7?.views ?? "?"}), ` +
@@ -1750,7 +1779,7 @@ async function crownNumbersLine() {
   } catch (e) {
     line = `BLACKCROWN-INTELLIGENCE.COM (Crown) NUMBERS: the Crown feed did not answer (${String(e?.message || e).slice(0, 90)})`;
   }
-  crownNums = { at: Date.now(), line };
+  crownNums = { at: Date.now(), line, accounts };
   return line;
 }
 
@@ -1759,6 +1788,9 @@ async function numbersFeed() {
   try { lines.push(brandTrafficLine()); } catch {}
   try { lines.push(await korvusTrafficLine()); } catch {}
   try { lines.push(await crownNumbersLine()); } catch {}
+  // after both feeds above have answered, so the counts are this cycle's
+  try { if (INTEL_KEY) lines.push(korvusMembersLine(korvusTraffic.members)); } catch {}
+  try { lines.push(usersLine(korvusTraffic.members, crownNums.accounts)); } catch {}
   try {
     const x = await xStatsLine();
     if (x) lines.push(x);
