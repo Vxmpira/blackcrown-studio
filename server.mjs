@@ -4950,6 +4950,8 @@ wireCofounder({
   decide: (id, action, note) => ownerDecision(id, action, note, "cofounder"),
   file: (list) => fileProposals(list, "Cofounder", { intake: false }),
   platforms: () => PUBLISH_PLATFORMS,
+  // the product clones on this box, for the merges she may order (cofounder.mjs holds what and where)
+  roots: REPO_ROOTS,
 });
 app.listen(PORT, () => {
   console.log(`BlackCrown render + generation service on http://localhost:${PORT}`);
