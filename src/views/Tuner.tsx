@@ -304,7 +304,7 @@ export const Tuner: React.FC = () => {
         </div>
         <div className="sgroup">
           <div className="sgroup-h">Co-founder session</div>
-          {["cofounder.enabled", "cofounder.maxPerDay", "cofounder.canApprove", "cofounder.approvalsPerDay", "cofounder.approveRenders", "cofounder.canPost", "cofounder.postsPerDay"].map(field)}
+          {["cofounder.enabled", "cofounder.maxPerDay", "cofounder.canApprove", "cofounder.approvalsPerDay", "cofounder.approveRenders", "cofounder.canPost", "cofounder.postsPerDay", "cofounder.canMerge", "cofounder.mergesPerDay"].map(field)}
           <div className="srow">
             <span className="sk">Her last orders</span>
             <span className="sv">
