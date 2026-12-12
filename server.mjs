@@ -75,7 +75,8 @@ import {
 } from "./ceo.mjs";
 import { startStaff, wireStaff, staffStates, staffSetEnabled, staffRunCycle, staffAddTask, heraldCopyPass, staffHeal, staffLibrarian, staffVaultDir } from "./staff.mjs";
 import { wireVault, readNote, isNote } from "./vault.mjs";
-import { admitRequest, closeGap, closeTicket, crewBoardLines, crewState, gapDigest, keyLines, seedTickets, sweepGaps, ticketCard } from "./crew.mjs";
+import { admitRequest, closeGap, closeTicket, crewBoardLines, crewState, gapDigest, keyLines, openTickets, recordTicket, seedTickets, sweepGaps, ticketCard } from "./crew.mjs";
+import { uptimeTicketMoves } from "./uptime-alert.mjs";
 import { wireShelf, shelfState, queueShelf, dedupeStickers, clearShelfQueue } from "./shelf.mjs";
 import { execFile as execFileCb } from "child_process";
 
@@ -572,11 +573,12 @@ app.get("/api/stats", (_req, res) => {
 
 // ----- uptime watch for the three properties --------------------------------
 const WATCH_SITES = [
-  { key: "brand", label: "blackcrownvxj.com", url: "https://blackcrownvxj.com" },
-  { key: "korvus", label: "korvus.industries", url: "https://korvus.industries" },
+  { key: "brand", label: "blackcrownvxj.com", role: "the house brand site", url: "https://blackcrownvxj.com" },
+  { key: "korvus", label: "korvus.industries", role: "the Korvus terminal and signup", url: "https://korvus.industries" },
   {
     key: "intelligence",
     label: "blackcrown-intelligence.com",
+    role: "Crown chat and accounts",
     url: "https://blackcrown-intelligence.com",
   },
 ];
@@ -623,9 +625,31 @@ async function checkSite(site) {
   uptime[site.key] = list.slice(-UPTIME_KEEP);
 }
 
+// a site that fails three checks in a row becomes ONE owner ticket (the card
+// reaches the boardroom on the healer's next pass); it closes itself once the
+// site answers again. The rules live in uptime-alert.mjs.
+const uptimeRaisedAt = {};
+function fileUptimeTickets() {
+  const { raise, close } = uptimeTicketMoves(WATCH_SITES, uptime, openTickets(), uptimeRaisedAt);
+  for (const r of raise) {
+    uptimeRaisedAt[r.key] = Date.now();
+    recordTicket("uptime", r.what, r.evidence);
+    console.log("uptime ticket raised:", r.what);
+  }
+  for (const c of close) {
+    closeTicket(c.id, c.note);
+    console.log("uptime ticket closed:", c.key);
+  }
+}
+
 async function checkAllSites() {
   await Promise.all(WATCH_SITES.map(checkSite));
   saveUptime();
+  try {
+    fileUptimeTickets();
+  } catch (e) {
+    console.log("uptime tickets:", e?.message || e);
+  }
 }
 checkAllSites().catch(() => {});
 setInterval(() => checkAllSites().catch(() => {}), 5 * 60 * 1000);
