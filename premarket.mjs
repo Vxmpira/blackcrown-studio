@@ -15,6 +15,7 @@ import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import { filmPlan } from "./brief-film.mjs";
+import { rulesBrief } from "./brief-rules.mjs";
 const STATE_PATH = path.join(__dirname, "studio-premarket.json");
 const BG = path.join(__dirname, "assets", "brief", "bg.png");
 const FONTS = path.join(__dirname, "assets", "fonts");
@@ -188,10 +189,14 @@ async function writeBrief(feed, dateLabel) {
     `FUTURES BOARD, percent change: ${JSON.stringify(boardRows(feed.board))}`,
     `TODAY'S US CALENDAR: ${JSON.stringify(feed.calendar || [])}`,
   ].join("\n\n");
-  const out = await deps.callJSON(
-    { who: "brief", model: deps.model, system: WRITER, user, maxTokens: 1800, priority: "owner" },
-    deps.parseJson
-  );
+  // the brief is written by template unless BRIEF_WRITER=llm: the stories are
+  // already scored by Korvus, so the words cost nothing
+  const out = process.env.BRIEF_WRITER === "llm"
+    ? await deps.callJSON(
+        { who: "brief", model: deps.model, system: WRITER, user, maxTokens: 1800, priority: "owner" },
+        deps.parseJson
+      )
+    : rulesBrief(items, boardRows(feed.board), feed.calendar || [], dateLabel);
   const stories = (Array.isArray(out.stories) ? out.stories : []).slice(0, 3).map((s) => ({
     index: clean(s.index, 16) || "Index futures",
     dir: ["up", "down", "mixed"].includes(String(s.dir)) ? String(s.dir) : "mixed",

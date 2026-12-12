@@ -571,8 +571,16 @@ export async function receiveProposals(filed) {
         filed.map((p) => ({ id: p.id, number: p.number, page: p.page, kind: p.kind, summary: p.summary, detail: reviewDetail(p) }))
       )}`,
     ].join("\n\n");
-    const out = await think(REVIEW_SYSTEM, user, 1400);
-    verdicts = Array.isArray(out.verdicts) ? out.verdicts : [];
+    // REGENT_LLM_REVIEW=0 skips the paid read for asks written by script or by the
+    // Daily Desk routine; the mechanical preflight above already ran, and the
+    // owner still approves every ask on its card
+    const scripted = filed.every((p) => /^(daily-desk|rules)$/i.test(String(p.author || "")));
+    if (process.env.REGENT_LLM_REVIEW === "0" || scripted) {
+      verdicts = filed.map((p) => ({ id: p.id, action: "endorse", note: "" }));
+    } else {
+      const out = await think(REVIEW_SYSTEM, user, 1400);
+      verdicts = Array.isArray(out.verdicts) ? out.verdicts : [];
+    }
   } catch (e) {
     log("error", `Review failed, endorsing by default: ${e.message || e}`);
     verdicts = filed.map((p) => ({ id: p.id, action: "endorse", note: "" }));

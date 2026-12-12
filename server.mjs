@@ -43,6 +43,8 @@ import {
   proposalBook,
 } from "./agent.mjs";
 import { startGateway, wireGateway } from "./gateway.mjs";
+import { rulesReport } from "./reports-rules.mjs";
+import { ingestDailyDesk } from "./daily-desk-ingest.mjs";
 import { usageReport, callJSON, MODELS, startKeeper, keeperState } from "./llm.mjs";
 import { tune, tuningFlat, setTuning, TUNING_SCHEMA } from "./tuning.mjs";
 import { wireCofounder, internalOk, cofounderState } from "./cofounder.mjs";
@@ -2732,6 +2734,27 @@ setTimeout(async () => {
   } catch {}
 }, 4 * 60 * 1000);
 
+// the Daily Desk: the scheduled Claude session (on the Claude plan, not the API)
+// writes the day's posts and video idea into the brain repo; file them as asks
+// once a day after 07:00 ET, so the desks need no paid model calls for copy
+async function runDailyDeskIngest() {
+  try {
+    if (process.env.DAILY_DESK_INGEST === "0") return;
+    const hr = parseInt(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", hour12: false }).format(new Date()), 10) % 24;
+    if (hr < 7) return;
+    const r = ingestDailyDesk({
+      vaultRoot: BRAIN_REPO_DIR,
+      fileProposals: (list, author) => fileProposals(list, author),
+      statePath: path.join(__dirname, "daily-desk-ingest.json"),
+    });
+    if (r.ok && !/^already/.test(r.msg)) console.log("daily desk:", r.msg);
+  } catch (e) {
+    console.log("daily desk:", e?.message || e);
+  }
+}
+setInterval(runDailyDeskIngest, 15 * 60 * 1000);
+setTimeout(runDailyDeskIngest, 5 * 60 * 1000);
+
 // ----- scheduled jobs: the in-house automation engine -----------------------
 // Agents file kind "job" proposals; on approval Regent registers them here
 // and the server runs them on schedule, no Make, no manual pasting. A job is
@@ -2792,7 +2815,10 @@ async function runJob(job) {
     const data = await companyFeed("jobs");
     // a short report from data already gathered is work for the fast model,
     // with room to finish; an empty report is never posted
-    const text = String(await thinkText(JOB_SYSTEM, `REPORT SPEC:\n${job.spec}\n\nLIVE COMPANY DATA:\n${data}`, 2500, { model: MODELS.hands, who: "jobs", priority: "owner" })).trim();
+    // reports are laid out by script from the counters unless JOBS_WRITER=llm
+    const text = process.env.JOBS_WRITER === "llm"
+      ? String(await thinkText(JOB_SYSTEM, `REPORT SPEC:\n${job.spec}\n\nLIVE COMPANY DATA:\n${data}`, 2500, { model: MODELS.hands, who: "jobs", priority: "owner" })).trim()
+      : rulesReport(job, data).trim();
     if (text.length < 40) {
       console.error("job produced no report, nothing posted:", job.name);
       const all = loadJobs();
