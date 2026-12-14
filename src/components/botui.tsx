@@ -28,6 +28,32 @@ export const ago = (iso?: string | null, now = Date.now()) => {
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
 };
+/* How many of the screener's scheduled runs have passed since its last good
+   run. Korvus Intel screens the universe once a weekday, between 9:00 and
+   9:15 AM ET, and never on weekends, so a plain age check reads Friday's run
+   as broken every Sunday. A day's run counts as missed if nothing ran after
+   9:00 AM ET that day by 9:30 AM ET (15 minutes of slack after the window).
+   0 means up to date. */
+const etHour = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", hourCycle: "h23" });
+export const missedWeekdayRuns = (iso?: string | null, now = Date.now(), dueHour = 9, dueMin = 30) => {
+  if (!iso) return Infinity;
+  const last = new Date(iso).getTime();
+  if (!isFinite(last)) return Infinity;
+  let missed = 0;
+  // walk calendar days (noon UTC) from the day of the last run up to today
+  const start = new Date(last);
+  let day = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate(), 12) - 86400000;
+  for (let i = 0; i < 40 && day <= now + 86400000; i++, day += 86400000) {
+    const d = new Date(day);
+    const wd = d.getUTCDay();
+    if (wd === 0 || wd === 6) continue;
+    const off = 12 - Number(etHour.format(d)); // 5 in winter, 4 in summer
+    const opens = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), dueHour + off, 0);
+    const due = opens + dueMin * 60000;
+    if (opens > last && due <= now) missed++; // a run in that day's window covers it
+  }
+  return missed;
+};
 export const et = (iso?: string | null, withDate = true) => {
   if (!iso) return "";
   try {

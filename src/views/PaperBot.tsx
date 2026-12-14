@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { FuturesBook, labState } from "../components/FuturesLab";
 import { StockBook } from "../components/StockBook";
-import { Empty, Seg, Spark, ageS, ago, et, mins, n0, pct, rmult, tone, usd } from "../components/botui";
+import { Empty, Seg, Spark, ageS, ago, et, mins, missedWeekdayRuns, n0, pct, rmult, tone, usd } from "../components/botui";
 import {
   getIntel,
   getIntelLive,
@@ -238,7 +238,7 @@ export const PaperBot: React.FC = () => {
   /* --------------------------- pipeline nodes */
   const nodes: Node[] = useMemo(() => {
     const u = st.universe || {}, e = st.edgar || {}, s = st.scoring || {}, b = st.bot || {}, v = st.vault || {};
-    const uAge = ageS(u.last_ok_utc, now);
+    const uMissed = missedWeekdayRuns(u.last_ok_utc, now);
     const eAge = ageS(e.last_poll_utc, now);
     const eInt = Number(e.interval_s) || 20;
     let ring: number | undefined;
@@ -253,7 +253,8 @@ export const PaperBot: React.FC = () => {
         key: "universe", stage: "universe", title: "Screener",
         metric: `${n0(u.count ?? data?.board?.universe_count)} stocks`,
         detail: `$${u.band?.[0] ?? rules?.price_band?.[0] ?? 80}-$${u.band?.[1] ?? rules?.price_band?.[1] ?? 120} · ${ago(u.last_ok_utc, now)}`,
-        health: !live?.running ? "idle" : uAge < 26 * 3600 ? "ok" : uAge < 50 * 3600 ? "warn" : "bad",
+        // weekdays only: Friday's list stays current through the weekend
+        health: !live?.running ? "idle" : uMissed === 0 ? "ok" : uMissed === 1 ? "warn" : "bad",
       },
       {
         key: "edgar", stage: "edgar", title: "EDGAR watch",
