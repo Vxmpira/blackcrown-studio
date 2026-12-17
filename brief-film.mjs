@@ -34,10 +34,22 @@ const dirCol = (d) => (d === "up" ? COL.green : d === "down" ? COL.red : COL.gra
 // the plan: which scene plays when. Same lengths as the classic brief, so the
 // sound hits land on the same cuts.
 // ---------------------------------------------------------------------------
-export function filmPlan({ brief, rows, calendar }) {
+//
+// cut "short" is the feed cut: the hook, the top story and the close, about
+// 14 seconds. On a feed the viewer decides inside the first second and the
+// platform ranks on how much of the film is watched, so the short cut says one
+// thing and ends. The full brief is unchanged.
+export function filmPlan({ brief, rows, calendar, cut }) {
   const scenes = [];
   let t = 0;
   const add = (type, len, data = {}) => { scenes.push({ type, t0: t, t1: t + len, ...data }); t += len; };
+  if (cut === "short") {
+    add("hook", 3.0);
+    const top = (brief.stories || [])[0];
+    if (top) add("story", 7.2, { story: top, n: 1 });
+    add("close", 4.2);
+    return { scenes, seconds: Math.ceil(t * 10) / 10, starts: scenes.map((s) => s.t0), cut: "short" };
+  }
   add("hook", 4.4);
   if (rows && rows.length) add("board", 4.4);
   (brief.stories || []).forEach((s, i) => add("story", 7.2, { story: s, n: i + 1 }));
@@ -95,8 +107,8 @@ async function renderFilm(job) {
   GlobalFonts.registerFromPath(path.join(fonts, "JetBrainsMono-Bold.ttf"), "JBM");
   GlobalFonts.registerFromPath(path.join(fonts, "JetBrainsMono-Regular.ttf"), "JBR");
 
-  const { brief, rows = [], calendar = [], dateLabel = "", items = [] } = job;
-  const plan = filmPlan({ brief, rows, calendar });
+  const { brief, rows = [], calendar = [], dateLabel = "", items = [], cut } = job;
+  const plan = filmPlan({ brief, rows, calendar, cut });
   const total = plan.seconds;
   const frames = Math.round(total * FPS);
   const canvas = createCanvas(W, H);
@@ -479,10 +491,11 @@ async function renderFilm(job) {
   }
 
   // ---- the standing furniture: the mark, the scene counter ----
+  // Drawn whole from the first frame: frame zero is the cover and the only
+  // frame most of a feed ever sees, so nothing on it waits to arrive.
   function hud(t, sceneIndex) {
-    const p = prog(t, 0.05, 0.8);
-    crown(L - 4, 236, 62, p, 16);
-    const a = cubicOut(prog(t, 0.35, 0.5));
+    crown(L - 4, 236, 62, 1, 16);
+    const a = 1;
     label("KORVUS", "SG", 34, L + 76, 280, COL.white, a, 9);
     label(`${String(sceneIndex + 1).padStart(2, "0")} / ${String(plan.scenes.length).padStart(2, "0")}`, "JBR", 26, R, 276, COL.dim, a * 0.9, 2, "right");
   }
@@ -496,33 +509,39 @@ async function renderFilm(job) {
   })();
   const pctDir = (p) => (p > 0.02 ? "up" : p < -0.02 ? "down" : "mixed");
 
+  // The hook opens complete. The headline and the overnight figure are on
+  // screen, at their true values, in frame zero: a viewer who gives the film
+  // one second has read both, and the cover a platform takes from the first
+  // frame is the film's best frame. What moves in that first second is around
+  // the words, not the words themselves: the rule draws, the figure settles
+  // from a size too large, the night strip writes itself, the ink swells.
   function sceneHook(lt, f) {
-    typeOn("PRE-MARKET BRIEF", "JBM", 36, L, 388, COL.pink, lt - 0.1, 34, 5);
-    typeOn(dateLabel.toUpperCase(), "JBR", 30, L, 438, COL.gray, lt - 0.6, 48, 2);
+    label("PRE-MARKET BRIEF", "JBM", 36, L, 388, COL.pink, 1, 5);
+    label(dateLabel.toUpperCase(), "JBR", 30, L, 438, COL.gray, 1, 2);
     const fit = bestFit(brief.hook.toUpperCase(), "SG", { maxW: R - L, maxH: 560, maxPx: 168, minPx: 90, maxLines: 4, lhMul: 1.02, spacing: -2 });
     const lh = fit.px * 1.02;
     const y0 = 500 + fit.px * 0.82;
-    const n = riseWords(fit.lines, "SG", fit.px, L, y0, lh, lt - 0.18, { stagger: 0.07, dur: 0.7, spacing: -2 });
+    riseWords(fit.lines, "SG", fit.px, L, y0, lh, 99, { spacing: -2 });
     const endY = y0 + (fit.lines.length - 1) * lh;
-    // a pink rule draws itself under the headline once the last word lands
-    const rp = cubicInOut(prog(lt, 0.18 + n * 0.07 + 0.15, 0.55));
+    // a pink rule draws itself under the headline
+    const rp = cubicInOut(prog(lt, 0.05, 0.55));
     ctx.fillStyle = COL.pink; ctx.shadowColor = COL.pink; ctx.shadowBlur = 14; ctx.fillRect(L, endY + 44, 220 * rp, 6); ctx.shadowBlur = 0;
     if (topRow) {
       const d = pctDir(topRow.pct), c = dirCol(d);
       const ny = 1340;
-      const a = cubicOut(prog(lt, 1.25, 0.5));
       // a soft bloom of the move's own colour behind the figure
       const g = ctx.createRadialGradient(L + 300, ny - 60, 10, L + 300, ny - 60, 460);
-      g.addColorStop(0, d === "down" ? `rgba(255,77,109,${0.20 * a})` : `rgba(61,220,151,${0.17 * a})`); g.addColorStop(1, "rgba(0,0,0,0)");
+      g.addColorStop(0, d === "down" ? "rgba(255,77,109,0.20)" : "rgba(61,220,151,0.17)"); g.addColorStop(1, "rgba(0,0,0,0)");
       ctx.fillStyle = g; ctx.fillRect(0, ny - 520, W, 900);
-      label(`${topRow.label}  ·  OVERNIGHT`, "JBM", 32, L, ny - 176, COL.gray, a, 4);
-      ctx.globalAlpha = a;
-      arrowGlyph(d, L, ny - 116 + (1 - a) * 30, 90, c);
-      rollNumber(topRow.pct, 2, "JBM", 176, L + 116, ny, c, prog(lt, 1.3, 1.15), { prefix: topRow.pct > 0 ? "+" : "-", suffix: "%", glow: 26 + 20 * (thump[f] || 0) });
-      ctx.globalAlpha = 1;
+      label(`${topRow.label}  ·  OVERNIGHT`, "JBM", 32, L, ny - 176, COL.gray, 1, 4);
+      // the figure is never shown part way to its value: it lands from a size
+      // a little too large and settles, so it moves without ever being wrong
+      const settle = 1 + 0.10 * (1 - expoOut(prog(lt, 0, 0.5)));
+      arrowGlyph(d, L, ny - 116, 90, c);
+      rollNumber(topRow.pct, 2, "JBM", Math.round(176 * settle), L + 116, ny, c, 1, { prefix: topRow.pct > 0 ? "+" : "-", suffix: "%", glow: 26 + 20 * (thump[f] || 0) });
     } else {
       const sub = wrapLines("What moved overnight and why it matters before the open.", "SGM", 56, R - L, 3);
-      riseWords(sub, "SGM", 56, L, endY + 190, 70, lt - 1.6, { color: COL.gray, stagger: 0.04 });
+      riseWords(sub, "SGM", 56, L, endY + 190, 70, 99, { color: COL.gray });
     }
   }
 
@@ -724,10 +743,11 @@ async function renderFilm(job) {
     else sceneClose(lt, f);
     ctx.restore();
     hud(t, si);
-    nightStrip(t, f, prog(t, 2.0, 1.6));
+    nightStrip(t, f, prog(t, 0.1, 1.3));
     inkWipe(t);
-    // in from black at the top, out to black at the tail
-    const fade = Math.max(1 - prog(t, 0, 0.22), prog(t, total - 0.7, 0.7));
+    // out to black at the tail. There is no fade in: the film opens lit, because
+    // a black first frame reads as nothing there and is swiped past
+    const fade = prog(t, total - 0.7, 0.7);
     if (fade > 0) { ctx.fillStyle = `rgba(0,0,0,${fade})`; ctx.fillRect(0, 0, W, H); }
   }
 
@@ -760,7 +780,7 @@ async function renderFilm(job) {
   ff.stdin.end();
   await done;
   fs.renameSync(tmp, job.out);
-  return { frames, seconds: total };
+  return { frames, seconds: total, cut: plan.cut || "full" };
 }
 
 // run as a program:  node brief-film.mjs job.json
