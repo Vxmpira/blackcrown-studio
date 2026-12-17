@@ -541,8 +541,9 @@ export async function runPremarket({ force = false, reason = "schedule" } = {}) 
     const name = `brief-${t.day}-${String(Date.now()).slice(-5)}`;
     const wantSound = (deps.settings() || {}).sound !== false;
     let track = wantSound ? pickTrack(t.day) : null;
-    let vid;
-    const lvl = (deps.settings() || {}).musicLevel;
+    let vid, short = null;
+    const s0 = deps.settings() || {};
+    const lvl = s0.musicLevel;
     // the animated look first. Anything that stops it (the drawing library missing, a
     // track that will not decode, a slow box) falls through to the classic look below,
     // so a problem with the new picture can never cost the day's brief.
@@ -557,6 +558,16 @@ export async function runPremarket({ force = false, reason = "schedule" } = {}) 
       try {
         vid = await renderFilm(film, name, wantSound, track, lvl);
         rec.look = "film";
+        // the feed cut for TikTok: hook, top story, close. A second, shorter
+        // render of the same data. If it fails the full brief is dropped as before.
+        if (s0.tiktokDrop !== false && deps.drop) {
+          try {
+            short = await renderFilm({ ...film, cut: "short" }, `${name}-short`, wantSound, track, lvl);
+          } catch (e) {
+            deps.log(`short cut failed (${String(e.message || e).slice(0, 160)}); the full brief goes to TikTok`);
+            rec.shortError = String(e.message || e).slice(0, 200);
+          }
+        }
       } catch (e) {
         deps.log(`animated look failed (${String(e.message || e).slice(0, 160)})${track ? "; trying it with the built-in score" : ""}`);
         if (track) {
@@ -591,8 +602,13 @@ export async function runPremarket({ force = false, reason = "schedule" } = {}) 
     rec.stories = brief.stories.map((s) => s.headline);
     const s = deps.settings() || {};
     // the owner's TikTok channel: the file to download and the caption to paste
+    if (short) { rec.shortUrl = short.url; rec.shortSeconds = short.seconds; }
     if (s.tiktokDrop !== false && deps.drop) {
-      rec.dropped = await deps.drop({ file: vid.file, url: vid.url, caption: brief.caption, title: `PRE-MARKET BRIEF · ${dateLabel}`, note: brief.stories.map((x, i) => `${i + 1}. ${x.headline}`).join("\n") }).catch((e) => {
+      const tk = short || vid;
+      const note = short
+        ? `Feed cut, ${short.seconds}s: the hook, the top story and the close.\n1. ${brief.stories[0].headline}\nFull brief (${seconds}s): ${vid.url}`
+        : brief.stories.map((x, i) => `${i + 1}. ${x.headline}`).join("\n");
+      rec.dropped = await deps.drop({ file: tk.file, url: tk.url, caption: brief.caption, title: `PRE-MARKET BRIEF · ${dateLabel}`, note }).catch((e) => {
         deps.log(`drop failed: ${e.message || e}`);
         return false;
       });
