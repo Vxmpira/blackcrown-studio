@@ -77,6 +77,7 @@ import { startStaff, wireStaff, staffStates, staffSetEnabled, staffRunCycle, sta
 import { wireVault, readNote, isNote } from "./vault.mjs";
 import { admitRequest, closeGap, closeTicket, crewBoardLines, crewState, gapDigest, keyLines, openTickets, recordTicket, seedTickets, sweepGaps, ticketCard } from "./crew.mjs";
 import { uptimeTicketMoves } from "./uptime-alert.mjs";
+import { guideReadersClause } from "./guide-readers.mjs";
 import { wireShelf, shelfState, queueShelf, dedupeStickers, clearShelfQueue } from "./shelf.mjs";
 import { execFile as execFileCb } from "child_process";
 
@@ -1735,7 +1736,8 @@ async function korvusTrafficLine() {
       `BUTTON CLICKS by data-k (hero_primary, hero_secondary, nav_signup, nav_login, pricing_observer, pricing_operator, lodestone_explore) ${listed(w.click, p.click)}; ` +
       `SIGNUP FUNNEL (read the bot note before judging the form): form views ${g(w.view_h, "signup")} > submits ${g(st, "signup_submit")} > accounts created ${g(st, "signup_created")} > emails verified ${g(st, "email_verified")} > logins ${g(st, "login_ok")}; ` +
       `leaks: rejected ${g(st, "signup_rejected")}, blocked ${g(st, "signup_blocked")}, honeypot ${g(st, "signup_honeypot")} (trap causes: no script ${g(st, "hp_no_script")}, sent in under 3 seconds ${g(st, "hp_instant")}, junk text at human pace ${g(st, "hp_junk")}; a visitor whose browser filled the trap with their own details is let through, ${g(st, "hp_autofill")} so far), login tried before verifying ${g(st, "login_unverified")}, failed logins ${g(st, "login_failed")}, scripted submits ${g(st, "signup_submit_bot")}. ` +
-      `BOT NOTE: a "no script" trap hit is a form-spam bot, not a person: it filled a field no browser shows AND the page's own script never ran, which every real browser runs (verified on the live form 11-20: stamp set, trap empty). Those bots also load the form, so they sit inside "form views" and "submits". PEOPLE who submitted: ${Math.max(0, g(st, "signup_submit") - g(st, "signup_honeypot"))}; form views by people: at most ${Math.max(0, g(w.view_h, "signup") - g(st, "signup_honeypot"))}. Judge the form on those two numbers`;
+      `BOT NOTE: a "no script" trap hit is a form-spam bot, not a person: it filled a field no browser shows AND the page's own script never ran, which every real browser runs (verified on the live form 11-20: stamp set, trap empty). Those bots also load the form, so they sit inside "form views" and "submits". PEOPLE who submitted: ${Math.max(0, g(st, "signup_submit") - g(st, "signup_honeypot"))}; form views by people: at most ${Math.max(0, g(w.view_h, "signup") - g(st, "signup_honeypot"))}. Judge the form on those two numbers. ` +
+      guideReadersClause(j);
   } catch (e) {
     line = `KORVUS.INDUSTRIES TRAFFIC: the Korvus feed did not answer (${String(e?.message || e).slice(0, 80)}), counts show again when it does`;
   }
